@@ -262,7 +262,18 @@ def get_foreground_class() -> str:
     return buf.value
 
 
-def is_fullscreen_window(hwnd, screen_w, screen_h):
+def rect_covers_monitor(win_rect, monitor_rect) -> bool:
+    """判断窗口矩形是否完整覆盖指定显示器区域（物理虚拟桌面坐标）。"""
+    if not win_rect or not monitor_rect:
+        return False
+    fl, ft, fr, fb = win_rect[:4]
+    ml, mt, mr, mb = monitor_rect[:4]
+    if mr <= ml or mb <= mt:
+        return False
+    return fl <= ml and ft <= mt and fr >= mr and fb >= mb
+
+
+def is_fullscreen_window(hwnd, screen_w, screen_h, monitor_rect=None):
     if not hwnd:
         return False
     buf = ctypes.create_unicode_buffer(256)
@@ -278,6 +289,8 @@ def is_fullscreen_window(hwnd, screen_w, screen_h):
     r = get_rect(hwnd)
     if not r:
         return False
+    if monitor_rect is not None:
+        return rect_covers_monitor(r, monitor_rect)
     return (r[2] - r[0]) >= screen_w and (r[3] - r[1]) >= screen_h
 
 
@@ -302,30 +315,34 @@ def get_window_process_name(hwnd):
     finally:
         kernel32.CloseHandle(h)
 
-def is_fullscreen_active(screen_w, screen_h):
+def is_fullscreen_active(screen_w, screen_h, monitor_rect=None):
     fg = get_foreground_window()
     if not fg:
         return False
     buf = ctypes.create_unicode_buffer(256)
     user32.GetClassNameW(fg, buf, 256)
-    if buf.value in ("Progman", "WorkerW", "Shell_TrayWnd",
+    if buf.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
                      "Windows.UI.Composition.DesktopWindowContentBridge"):
         return False
     if buf.value == "Windows.UI.Core.CoreWindow":
         if get_window_process_name(fg) in _SHELL_HOST_PROCS:
             return False
-    return is_fullscreen_window(fg, screen_w, screen_h)
+    return is_fullscreen_window(fg, screen_w, screen_h, monitor_rect=monitor_rect)
 
 
-def taskbar_auto_hidden(tb_rect, screen_w, screen_h):
+def taskbar_auto_hidden(tb_rect, screen_w, screen_h, monitor_rect=None):
     left, top, right, bottom = tb_rect
-    if top >= screen_h - 2:
+    if monitor_rect is not None:
+        ml, mt, mr, mb = monitor_rect[:4]
+    else:
+        ml, mt, mr, mb = 0, 0, screen_w, screen_h
+    if top >= mb - 2:
         return True
-    if bottom <= 2:
+    if bottom <= mt + 2:
         return True
-    if left >= screen_w - 2:
+    if left >= mr - 2:
         return True
-    if right <= 2:
+    if right <= ml + 2:
         return True
     return False
 

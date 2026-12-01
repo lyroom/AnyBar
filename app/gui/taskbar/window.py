@@ -164,9 +164,11 @@ class TaskbarWindow(QWidget):
 
         mon = win32_utils.get_monitor_info(taskbar)
         if mon:
+            mon_rect = mon[:4]
             sw_phys = mon[2] - mon[0]
             sh_phys = mon[3] - mon[1]
         else:
+            mon_rect = None
             screen = QApplication.primaryScreen()
             if screen:
                 geo = screen.geometry()
@@ -175,14 +177,14 @@ class TaskbarWindow(QWidget):
             else:
                 sw_phys = tb_right - tb_left
                 sh_phys = tb_h
-        _fs = win32_utils.is_fullscreen_active(sw_phys, sh_phys)
-        _ah = win32_utils.taskbar_auto_hidden(tb, sw_phys, sh_phys)
+        _fs = win32_utils.is_fullscreen_active(sw_phys, sh_phys, monitor_rect=mon_rect)
+        _ah = win32_utils.taskbar_auto_hidden(tb, sw_phys, sh_phys, monitor_rect=mon_rect)
         if _fs or _ah:
             _fgh = win32_utils.get_foreground_window()
             _fgcls = win32_utils.get_foreground_class()
             _fgr = win32_utils.get_rect(_fgh) if _fgh else None
             _rp_log("HIDE", fs=_fs, autohide=_ah, vis=self.isVisible(), tb=tb,
-                    fgcls=_fgcls, fgrect=_fgr, screen=f"{sw_phys}x{sh_phys}")
+                    fgcls=_fgcls, fgrect=_fgr, mon=mon_rect, screen=f"{sw_phys}x{sh_phys}")
             if self.isVisible():
                 self._hidden_by_fullscreen = True
                 self.hide()
@@ -195,6 +197,13 @@ class TaskbarWindow(QWidget):
         edge = win32_utils.get_taskbar_edge(tb, mon)
         if edge in ("left", "right"):
             return
+
+        if self._embedded and getattr(self, "_host_hwnd", 0):
+            host_geom = (-tb_left, -tb_top, max(sw_phys, tb_right), max(sh_phys, tb[3]))
+            if host_geom != getattr(self, "_host_geom", None):
+                win32_utils.move_host_window(self._host_hwnd, *host_geom)
+                self._host_geom = host_geom
+                force = True
 
         tray = win32_utils.find_tray_notify(taskbar)
         tray_left_phys = tb_right
@@ -362,15 +371,16 @@ class TaskbarWindow(QWidget):
                 geo = screen.geometry() if screen else None
                 sw = int(geo.width() * dpr) if geo else tb_r[2] - tb_r[0]
                 sh = int(geo.height() * dpr) if geo else tb_r[3] - tb_r[1]
+            host_geom = (-tb_r[0], -tb_r[1], max(sw, tb_r[2]), max(sh, tb_r[3]))
             host = getattr(self, "_host_hwnd", 0)
             if not host:
-                host = win32_utils.create_taskbar_host(
-                    taskbar, -tb_r[0], -tb_r[1], sw, sh)
+                host = win32_utils.create_taskbar_host(taskbar, *host_geom)
                 if not host:
                     return
                 self._host_hwnd = host
             else:
-                win32_utils.move_host_window(host, -tb_r[0], -tb_r[1], sw, sh)
+                win32_utils.move_host_window(host, *host_geom)
+            self._host_geom = host_geom
             style = win32_utils.user32.GetWindowLongW(
                 self._hwnd, win32_utils.GWL_STYLE)
             win32_utils.user32.SetWindowLongW(
