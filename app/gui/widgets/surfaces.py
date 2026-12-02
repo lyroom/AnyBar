@@ -89,77 +89,66 @@ class SurfaceCard(QFrame):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        # 1. 双层轻拟物环境柔影（近距接触影 + 柔和漫散影，悬停微抬升）
-        lift = hv * 0.7 * self._scale - pr * 0.6 * self._scale
+        # 1. 克制微环境影（Hallmark 工艺：仅一级卡片带轻接触影，悬停微抬升，无夸大弥散）
+        lift = hv * 0.5 * self._scale - pr * 0.5 * self._scale
         if not self._elevated:
-            far_shadow = QRectF(self.rect()).adjusted(0.6, 2.2 + lift * 0.6, -0.6, 0.2)
+            far_shadow = QRectF(self.rect()).adjusted(0.6, 1.8 + lift * 0.5, -0.6, 0.1)
             p.setPen(Qt.PenStyle.NoPen)
             sc_far = QColor(*t.shadow_ambient)
-            sc_far.setAlpha(min(255, int(sc_far.alpha() * (0.75 + 0.45 * hv))))
+            sc_far.setAlpha(min(255, int(sc_far.alpha() * (0.72 + 0.35 * hv))))
             p.setBrush(sc_far)
             p.drawRoundedRect(far_shadow, rad, rad)
 
-            near_shadow = QRectF(self.rect()).adjusted(0.8, 1.1, -0.8, -0.2)
-            sc_near = QColor(0, 0, 0, 26 if self._dark else 13)
+            near_shadow = QRectF(self.rect()).adjusted(0.8, 0.9, -0.8, -0.2)
+            sc_near = QColor(0, 0, 0, 22 if self._dark else 10)
             p.setBrush(sc_near)
             p.drawRoundedRect(near_shadow, rad, rad)
         elif hv > 0.02:
-            sub_shadow = QRectF(self.rect()).adjusted(0.8, 1.3, -0.8, 0.0)
+            sub_shadow = QRectF(self.rect()).adjusted(0.8, 1.0, -0.8, 0.0)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(0, 0, 0, int((28 if self._dark else 14) * hv)))
+            p.setBrush(QColor(0, 0, 0, int((20 if self._dark else 10) * hv)))
             p.drawRoundedRect(sub_shadow, rad, rad)
 
-        # 2. 光学软枕微梯度主体（顶部微亮、底部微沉，呈现柔和体积感）
+        # 2. Ribbon / Dusk 精密哑光表面（微幅顶光阶梯，零硬编码冷灰/塑料高光）
         inset_y = 0.6 + pr * 0.4
-        r = QRectF(self.rect()).adjusted(0.6, inset_y, -0.6, -1.4 if not self._elevated else -0.7)
+        r = QRectF(self.rect()).adjusted(0.6, inset_y, -0.6, -1.2 if not self._elevated else -0.6)
         if self._elevated:
-            base_top = QColor("#292E3B" if self._dark else "#FFFFFF")
-            base_bot = QColor(t.surface_elevated if self._dark else "#F2F6FC")
+            base_top = QColor(t.surface_elevated)
+            base_bot = QColor(t.surface if self._dark else t.surface_sunken)
         else:
             base_top = QColor(t.surface_top)
-            base_bot = QColor(t.surface if self._dark else "#F9FBFE")
+            base_bot = QColor(t.surface)
         if hv > 0.005:
-            hover_c = QColor("#303747" if self._dark else "#F4F8FF")
-            base_top = motion.blend_color(base_top, hover_c, hv * 0.78)
-            base_bot = motion.blend_color(base_bot, hover_c, hv * 0.55)
+            hover_c = QColor(t.surface_hover)
+            base_top = motion.blend_color(base_top, hover_c, hv * 0.85)
+            base_bot = motion.blend_color(base_bot, hover_c, hv * 0.70)
+        if pr > 0.005:
+            press_c = QColor(t.surface_press)
+            base_top = motion.blend_color(base_top, press_c, pr * 0.65)
+            base_bot = motion.blend_color(base_bot, press_c, pr * 0.65)
         body_grad = QLinearGradient(0.0, r.top(), 0.0, r.bottom())
         body_grad.setColorAt(0.0, base_top)
         body_grad.setColorAt(1.0, base_bot)
 
+        # 3. 1px 发丝边框（Hallmark hairline，悬停收敛至 border_strong 或克制 accent_border）
         bd_col = QColor(t.border)
         if hv > 0.005:
             target_bd = QColor(t.accent if self._accent_hover else t.border_strong)
             if self._accent_hover:
-                target_bd.setAlpha(175)
+                target_bd.setAlpha(155 if self._dark else 135)
             bd_col = motion.blend_color(bd_col, target_bd, hv)
         p.setPen(QPen(bd_col, 1.0))
         p.setBrush(body_grad)
         p.drawRoundedRect(r, rad, rad)
 
-        # 3. 鼠标跟手镜面光泽（Liquid Glass pointer specular）
-        if hv > 0.02 and self._cursor_pos is not None:
-            spot_r = max(r.width() * 0.45, 90.0 * self._scale)
-            spot = QRadialGradient(self._cursor_pos, spot_r)
-            if self._dark:
-                spot.setColorAt(0.0, QColor(255, 255, 255, int(30 * hv)))
-                spot.setColorAt(0.55, QColor(92, 164, 255, int(12 * hv)))
-                spot.setColorAt(1.0, QColor(255, 255, 255, 0))
-            else:
-                spot.setColorAt(0.0, QColor(255, 255, 255, int(190 * hv)))
-                spot.setColorAt(0.55, QColor(37, 99, 235, int(12 * hv)))
-                spot.setColorAt(1.0, QColor(255, 255, 255, 0))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(spot)
-            p.drawRoundedRect(r.adjusted(0.8, 0.8, -0.8, -0.8), max(2.0, rad - 0.8), max(2.0, rad - 0.8))
-
-        # 4. 顶缘镜面高光折射描边
+        # 4. Dusk --glass-hi / Ribbon --edge-light：仅顶部 1px 克制光学高光边
         inner_r = r.adjusted(0.8, 0.8, -0.8, -0.8)
         rim_grad = QLinearGradient(0.0, inner_r.top(), 0.0, inner_r.bottom())
         rim_grad.setColorAt(0.0, QColor(*t.rim_top))
-        rim_grad.setColorAt(0.45, QColor(*t.rim_mid))
+        rim_grad.setColorAt(0.35, QColor(*t.rim_mid))
         rim_grad.setColorAt(1.0, QColor(*t.rim_bottom))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(rim_grad, 1.0))
+        p.setPen(QPen(rim_grad, 0.9))
         in_rad = max(2.0, rad - 0.8)
         p.drawRoundedRect(inner_r, in_rad, in_rad)
         p.end()

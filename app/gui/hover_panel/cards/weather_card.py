@@ -27,33 +27,35 @@ def weather_atmosphere_palette(kind: str, is_day: bool, dark: bool = True) -> tu
         k = "partly_night"
 
     if not dark:
+        # Ribbon Dawn × Apple Weather 轻透浅色天空氛围（保持高明度通透感）
         light_map = {
-            "moon": ("#E8EEFA", "#F3F6FD", "#FFFFFF", "stars"),
-            "partly_night": ("#EBF0F9", "#F5F7FC", "#FFFFFF", "stars_cloud"),
-            "sun": ("#E9F4FF", "#F5FAFF", "#FFFFFF", "sunbeams"),
-            "partly": ("#EDF4FC", "#F6F9FE", "#FFFFFF", "clouds"),
-            "cloud": ("#EEF2F7", "#F7F9FC", "#FFFFFF", "clouds"),
-            "rain": ("#E8F0F8", "#F3F7FC", "#FFFFFF", "rain"),
-            "shower": ("#E8F0F8", "#F3F7FC", "#FFFFFF", "rain"),
-            "thunder": ("#E8EDF6", "#F2F5FA", "#FFFFFF", "thunder"),
-            "snow": ("#EDF6FC", "#F7FBFE", "#FFFFFF", "snow"),
-            "fog": ("#EEF1F5", "#F7F9FB", "#FFFFFF", "fog"),
+            "moon": ("#ECEEF7", "#F6F7FC", "#FFFFFF", "stars"),
+            "partly_night": ("#EFF1F8", "#F7F8FC", "#FFFFFF", "stars_cloud"),
+            "sun": ("#EDF5FF", "#F6FAFF", "#FFFFFF", "sunbeams"),
+            "partly": ("#F0F5FC", "#F8FAFE", "#FFFFFF", "clouds"),
+            "cloud": ("#F1F2F6", "#F8F8FA", "#FFFFFF", "clouds"),
+            "rain": ("#ECF2F8", "#F5F8FC", "#FFFFFF", "rain"),
+            "shower": ("#ECF2F8", "#F5F8FC", "#FFFFFF", "rain"),
+            "thunder": ("#ECEEF5", "#F4F5FA", "#FFFFFF", "thunder"),
+            "snow": ("#EFF7FC", "#F8FCFE", "#FFFFFF", "snow"),
+            "fog": ("#F2F2F5", "#F8F8FA", "#FFFFFF", "fog"),
         }
-        return light_map.get(k, ("#EDF4FC", "#F6F9FE", "#FFFFFF", "clouds"))
+        return light_map.get(k, ("#F0F5FC", "#F8FAFE", "#FFFFFF", "clouds"))
 
+    # Dusk Smoked Glass × Apple Weather 深色氛围（与 #1F1F23 石墨体系无缝衔接）
     dark_map = {
-        "moon": ("#171E33", "#1A2133", "#1B1F29", "stars"),
-        "partly_night": ("#182032", "#1B2231", "#1B1F29", "stars_cloud"),
-        "sun": ("#18283F", "#1B283A", "#1C212C", "sunbeams"),
-        "partly": ("#1A2639", "#1C2534", "#1C202A", "clouds"),
-        "cloud": ("#1E2532", "#1D232E", "#1B1F28", "clouds"),
-        "rain": ("#182332", "#1B2330", "#1B1F28", "rain"),
-        "shower": ("#182332", "#1B2330", "#1B1F28", "rain"),
-        "thunder": ("#1A1F30", "#1C212F", "#1B1E27", "thunder"),
-        "snow": ("#1D2838", "#1E2633", "#1C2029", "snow"),
-        "fog": ("#20252F", "#1E222B", "#1B1F27", "fog"),
+        "moon": ("#1B1E2E", "#1E202B", "#1F1F24", "stars"),
+        "partly_night": ("#1C202D", "#1E212B", "#1F1F24", "stars_cloud"),
+        "sun": ("#1B2536", "#1E2430", "#1F1F25", "sunbeams"),
+        "partly": ("#1D2431", "#1F232C", "#1F1F24", "clouds"),
+        "cloud": ("#21232B", "#202128", "#1F1F23", "clouds"),
+        "rain": ("#1B222E", "#1E222B", "#1F1F24", "rain"),
+        "shower": ("#1B222E", "#1E222B", "#1F1F24", "rain"),
+        "thunder": ("#1D1E2C", "#1F202A", "#1F1F24", "thunder"),
+        "snow": ("#1E2632", "#1F242D", "#1F1F24", "snow"),
+        "fog": ("#222329", "#202126", "#1F1F23", "fog"),
     }
-    return dark_map.get(k, ("#1A2639", "#1C2534", "#1C202A", "clouds"))
+    return dark_map.get(k, ("#1D2431", "#1F232C", "#1F1F24", "clouds"))
 
 
 class WeatherGlyphWidget(QWidget):
@@ -191,22 +193,13 @@ class TempRangeBar(QWidget):
             p.setBrush(g)
             p.drawRoundedRect(pill, rad, rad)
 
-            hl_h = max(1.2, bar_h * 0.44)
-            hl = QLinearGradient(0.0, y, 0.0, y + hl_h)
-            hl.setColorAt(0.0, QColor(255, 255, 255, 135))
-            hl.setColorAt(1.0, QColor(255, 255, 255, 0))
-            p.setBrush(hl)
-            p.drawRoundedRect(
-                QRectF(dx1 + 0.6, y + 0.3, max(1.0, dx2 - dx1 - 1.2), hl_h), hl_h / 2.0, hl_h / 2.0
-            )
-
             if self._current_temp is not None and rev > 0.72:
                 dot_x = r.width() * (max(self._lo, min(self._hi, float(self._current_temp))) - self._gmin) / span
                 dot_x = max(rad + 1.0, min(r.width() - rad - 1.0, dot_x))
                 dot_r = bar_h * 0.56
                 dot_y = y + bar_h / 2.0
-                p.setBrush(QColor(15, 23, 42, 95 if self._on_sky else 65))
-                p.drawEllipse(QPointF(dot_x, dot_y + 0.5), dot_r + 0.75, dot_r + 0.75)
+                p.setBrush(QColor(29, 29, 31, 88 if self._on_sky else 56))
+                p.drawEllipse(QPointF(dot_x, dot_y + 0.4), dot_r + 0.75, dot_r + 0.75)
                 p.setBrush(QColor("#FFFFFF"))
                 p.drawEllipse(QPointF(dot_x, dot_y), dot_r, dot_r)
         p.end()
@@ -238,7 +231,7 @@ class WeatherAtmosphereCard(QFrame):
         self._timer.timeout.connect(self._tick)
 
     def _tick(self) -> None:
-        if not self.isVisible() or self.parent() is None:
+        if not self.isVisible():
             self._timer.stop()
             return
         self._phase = (time.monotonic() - self._t0) * 0.22

@@ -16,16 +16,16 @@ if TYPE_CHECKING:
 
 
 def preferred_families(cfg_style: dict, display: bool = False) -> list[str]:
-    """构造原生 Win11 字体栈：默认字体时让 Segoe UI Variable 优先渲染拉丁与数字，中文平滑回退雅黑。"""
+    """构造 Apple SF / Win11 协调字体栈：优先 SF Pro / PingFang，平滑回退 Segoe UI Variable 与雅黑。"""
     family = str(cfg_style.get("fontFamily", "Microsoft YaHei UI") or "Microsoft YaHei UI").strip()
-    win11 = (
-        ["Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI"]
+    base = (
+        ["SF Pro Display", "SF Pro Text", "PingFang SC", "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI"]
         if display
-        else ["Segoe UI Variable Text", "Segoe UI Variable Display", "Segoe UI"]
+        else ["SF Pro Text", "SF Pro Display", "PingFang SC", "Segoe UI Variable Text", "Segoe UI Variable Display", "Segoe UI"]
     )
     if family.lower() in ("microsoft yahei ui", "microsoft yahei", "segoe ui", ""):
-        return [*win11, "Microsoft YaHei UI", "Segoe UI Emoji"]
-    return [family, *win11, "Microsoft YaHei UI", "Segoe UI Emoji"]
+        return [*base, "Microsoft YaHei UI", "Segoe UI Emoji"]
+    return [family, *base, "Microsoft YaHei UI", "Segoe UI Emoji"]
 
 
 def build_bar_fonts(cfg_style: dict, scale: float, h: float) -> tuple[QFont, QFont]:
@@ -104,18 +104,18 @@ def paint_liquid_glass_island(bar: BarWidget, painter: QPainter, r: QRect) -> QR
 
     inset_x = max(1.0, 1.5 * s)
     inset_y = max(2.5, 3.0 * s)
-    radius = max(5.0, 6.0 * s)
+    radius = max(7.0, 8.0 * s)
     glass_rect = QRectF(r).adjusted(inset_x, inset_y, -inset_x, -inset_y)
 
     if hv > 0.02 and style.get("bgMode") != "color":
-        shadow_rect = glass_rect.adjusted(0.0, 0.8, 0.0, 1.2)
+        shadow_rect = glass_rect.adjusted(0.0, 0.8, 0.0, 1.1)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, int((22 if dark else 10) * hv)))
+        painter.setBrush(QColor(0, 0, 0, int((24 if dark else 10) * hv)))
         painter.drawRoundedRect(shadow_rect, radius, radius)
 
     painter.setPen(Qt.PenStyle.NoPen)
     if style.get("bgMode") == "color":
-        painter.setBrush(QColor(style.get("bgColor", "#1F1F1F")))
+        painter.setBrush(QColor(style.get("bgColor", "#1F1F23")))
         painter.drawRoundedRect(glass_rect, radius, radius)
     else:
         if bar._tb_color:
@@ -123,15 +123,17 @@ def paint_liquid_glass_island(bar: BarWidget, painter: QPainter, r: QRect) -> QR
             rest_top = QColor(tb_r, tb_g, tb_b, 30)
             rest_bot = QColor(tb_r, tb_g, tb_b, 30)
         else:
-            rest_top = QColor(28, 31, 38, 32) if dark else QColor(242, 245, 249, 30)
-            rest_bot = QColor(24, 27, 34, 32) if dark else QColor(240, 243, 248, 30)
+            rest_top = QColor(28, 28, 32, 32) if dark else QColor(245, 245, 247, 30)
+            rest_bot = QColor(22, 22, 26, 32) if dark else QColor(242, 242, 245, 30)
 
         if dark:
-            hov_top = QColor(56, 61, 74, 152)
-            hov_bot = QColor(42, 46, 56, 132)
+            # Dusk Smoked Glass 悬停表面
+            hov_top = QColor(48, 48, 54, 162)
+            hov_bot = QColor(34, 34, 39, 144)
         else:
-            hov_top = QColor(255, 255, 255, 194)
-            hov_bot = QColor(248, 250, 253, 156)
+            # Ribbon Dawn 温润陶瓷玻璃悬停表面
+            hov_top = QColor(255, 255, 255, 206)
+            hov_bot = QColor(248, 248, 250, 174)
 
         body_grad = QLinearGradient(0.0, glass_rect.top(), 0.0, glass_rect.bottom())
         body_grad.setColorAt(0.0, motion.blend_color(rest_top, hov_top, hv))
@@ -149,11 +151,11 @@ def paint_liquid_glass_island(bar: BarWidget, painter: QPainter, r: QRect) -> QR
     if hv > 0.02 and style.get("bgMode") != "color":
         rim_grad = QLinearGradient(0.0, glass_rect.top(), 0.0, glass_rect.bottom())
         if dark:
-            rim_grad.setColorAt(0.0, QColor(255, 255, 255, int(50 * hv)))
+            rim_grad.setColorAt(0.0, QColor(255, 255, 255, int(56 * hv)))
             rim_grad.setColorAt(1.0, QColor(255, 255, 255, int(14 * hv)))
         else:
-            rim_grad.setColorAt(0.0, QColor(255, 255, 255, int(230 * hv)))
-            rim_grad.setColorAt(1.0, QColor(15, 23, 42, int(24 * hv)))
+            rim_grad.setColorAt(0.0, QColor(255, 255, 255, int(235 * hv)))
+            rim_grad.setColorAt(1.0, QColor(29, 29, 31, int(20 * hv)))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(rim_grad, 1.0))
         painter.drawRoundedRect(

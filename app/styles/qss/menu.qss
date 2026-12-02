@@ -1,11 +1,11 @@
-/* menu.qss — 任务栏右键主菜单与紧凑子菜单 */
+/* menu.qss — macOS 风格任务栏右键主菜单与紧凑子菜单 */
 
 QMenu {
     background-color: {{menu_bg}};
     border: 1px solid {{menu_border}};
     border-radius: 0px;
     padding: {{px:5}}px {{px:4}}px;
-    font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    font-family: "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
     font-size: {{px:12.5}}px;
     font-weight: 500;
 }
@@ -13,10 +13,10 @@ QMenu {
 QMenu::item {
     min-width: {{min_w_px}}px;
     padding: {{px:6}}px {{pad_right}}px {{px:6}}px {{px:10}}px;
-    margin: {{px:1}}px {{px:2}}px;
+    margin: {{px:1}}px {{px:3}}px;
     border-radius: {{px:6}}px;
     color: {{text}};
-    font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    font-family: "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
     font-size: {{px:12.5}}px;
     font-weight: 500;
 }
@@ -33,7 +33,7 @@ QMenu::item:disabled {
 QMenu::separator {
     height: 1px;
     background: {{divider}};
-    margin: {{px:4}}px {{px:10}}px;
+    margin: {{px:5}}px {{px:10}}px;
 }
 
 QMenu::icon {

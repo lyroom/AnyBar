@@ -182,22 +182,22 @@ def _paint_cloud(p: QPainter, rect: QRectF, dark: bool, tone: str = "light",
     p.drawPath(path)
     p.restore()
 
-    # 2. 立体体积渐变云身
+    # 2. 立体体积渐变云身（Apple Weather 温润陶瓷云感，去冷灰锯齿感）
     g = QLinearGradient(rect.x(), rect.y(), rect.x(), rect.bottom())
     if tone == "storm":
-        g.setColorAt(0.0, QColor("#A6B3C4"))
-        g.setColorAt(0.55, QColor("#7B889A"))
-        g.setColorAt(1.0, QColor("#535E6E"))
+        g.setColorAt(0.0, QColor("#B4B8C2"))
+        g.setColorAt(0.55, QColor("#848894"))
+        g.setColorAt(1.0, QColor("#5C606C"))
     elif dark:
         g.setColorAt(0.0, QColor("#FFFFFF"))
-        g.setColorAt(0.58, QColor("#E2E8F0"))
-        g.setColorAt(1.0, QColor("#A8B6C8"))
+        g.setColorAt(0.58, QColor("#E8E8ED"))
+        g.setColorAt(1.0, QColor("#B8B8C2"))
     else:
         g.setColorAt(0.0, QColor("#FFFFFF"))
-        g.setColorAt(0.60, QColor("#EBF0F7"))
-        g.setColorAt(1.0, QColor("#B7C3D4"))
+        g.setColorAt(0.60, QColor("#F2F2F7"))
+        g.setColorAt(1.0, QColor("#C7C7CC"))
     p.setBrush(g)
-    p.setPen(QPen(QColor(15, 23, 42, 34), 0.75) if not dark and tone != "storm" else Qt.PenStyle.NoPen)
+    p.setPen(QPen(QColor(29, 29, 31, 28), 0.70) if not dark and tone != "storm" else Qt.PenStyle.NoPen)
     p.drawPath(path)
 
     # 3. 顶部柔亮云丘高光（3D 棉花糖蓬松感）
@@ -280,7 +280,7 @@ def paint_weather_glyph(painter: QPainter, rect: QRectF, kind: str,
                      dark, tone, dx=cloud_dx, dy=cloud_dy, flash=1.0 if is_flash else 0.0)
         by = y0 + s * 0.66
         if kind in ("rain", "shower"):
-            base_pen = QColor("#7DD3FC" if dark else "#0EA5E9")
+            base_pen = QColor("#64D2FF" if dark else "#007AFF")
             pen_w = max(1.5, s * 0.088)
             if not phase:
                 pen = QPen(base_pen, pen_w)
@@ -329,7 +329,7 @@ def paint_weather_glyph(painter: QPainter, rect: QRectF, kind: str,
             painter.setBrush(bolt_color)
             painter.drawPath(bolt)
 
-            base_pen = QColor("#7DD3FC" if dark else "#0EA5E9")
+            base_pen = QColor("#64D2FF" if dark else "#007AFF")
             pen = QPen(base_pen, max(1.2, s * 0.07))
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             travel = s * 0.25
@@ -345,7 +345,7 @@ def paint_weather_glyph(painter: QPainter, rect: QRectF, kind: str,
                 cur_y = by - s * 0.02 + p_i * travel
                 painter.drawLine(QPointF(dx + s * 0.04, cur_y), QPointF(dx + s * 0.01, cur_y + drop_len))
         elif kind == "snow":
-            base_color = QColor("#F0F9FF" if dark else "#38BDF8")
+            base_color = QColor("#F5F5F7" if dark else "#5AC8FA")
             painter.setPen(Qt.PenStyle.NoPen)
             if not phase:
                 painter.setBrush(base_color)

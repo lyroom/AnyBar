@@ -1,4 +1,4 @@
-/* settings.qss — 设置中心与向导弹窗共用的统一 Liquid Fluent 样式表 */
+/* settings.qss — Apple macOS Sequoia 系统设置 × Hallmark 工艺样式表 */
 
 QDialog {
     background-color: {{canvas}};
@@ -17,7 +17,7 @@ QLabel#colHeader {
     color: {{text_muted}};
     border: none;
     background: transparent;
-    font-size: {{px:11.5}}px;
+    font-size: {{px:11}}px;
     font-weight: 600;
 }
 
@@ -33,7 +33,7 @@ QLabel#mutedTip {
     font-weight: 400;
 }
 
-/* 可拖拽列表行卡片 */
+/* 可拖拽列表行卡片（1px 细线精密列表） */
 QFrame#RowCard {
     background-color: {{surface}};
     border: 1px solid {{border}};
@@ -49,7 +49,7 @@ QFrame#RowCard[dragging="true"] {
     border: 1.5px solid {{accent}};
 }
 
-/* 按钮层级：默认次要按钮 / 主操作按钮 / 幽灵按钮 / 虚线新增按钮 */
+/* 按钮层级：Ribbon 精密次要按钮 / Apple 蓝主操作按钮 / 幽灵按钮 / 虚线新增按钮 */
 QPushButton {
     background-color: {{surface_elevated}};
     color: {{text}};
@@ -72,7 +72,7 @@ QPushButton:pressed {
 QPushButton:disabled {
     color: {{text_disabled}};
     background-color: {{surface_sunken}};
-    border-color: {{border}};
+    border-color: {{border_subtle}};
 }
 
 QPushButton#primaryBtn {
@@ -148,7 +148,7 @@ QPushButton#addRowBtn:pressed {
     background-color: {{accent_soft_hover}};
 }
 
-/* 输入框 / 数值微调框 / 下拉选择框 */
+/* 输入框 / 数值微调框 / 下拉选择框（macOS 柔和凹槽字段） */
 QLineEdit,
 QSpinBox,
 QDoubleSpinBox,
@@ -157,7 +157,7 @@ QComboBox {
     color: {{text}};
     border: 1px solid {{border}};
     border-radius: {{radius_control}}px;
-    padding: 0px {{px:9}}px;
+    padding: 0px {{px:10}}px;
     font-size: {{px:12.5}}px;
     font-weight: 400;
 }
@@ -237,7 +237,7 @@ QComboBox::down-arrow {
 QComboBox QAbstractItemView {
     background-color: {{menu_bg}};
     border: 1px solid {{menu_border}};
-    border-radius: {{radius_control}}px;
+    border-radius: {{px:10}}px;
     padding: {{px:4}}px;
     color: {{text}};
     selection-background-color: {{accent_soft}};
@@ -247,7 +247,7 @@ QComboBox QAbstractItemView {
 
 QComboBox QAbstractItemView::item {
     padding: {{px:6}}px {{px:10}}px;
-    border-radius: {{px:5}}px;
+    border-radius: {{px:6}}px;
     background-color: transparent;
     color: {{text}};
 }
@@ -262,10 +262,10 @@ QComboBox QAbstractItemView::item:selected {
     color: {{text_on_accent}};
 }
 
-/* 单选框 */
+/* macOS 精密单选框 */
 QRadioButton {
     color: {{text}};
-    spacing: {{px:6}}px;
+    spacing: {{px:7}}px;
     background: transparent;
     font-size: {{px:12.5}}px;
 }
@@ -275,7 +275,7 @@ QRadioButton::indicator {
     height: {{px:14}}px;
     border-radius: {{px:8}}px;
     border: 1.5px solid {{border_strong}};
-    background-color: {{surface_sunken}};
+    background-color: {{surface}};
 }
 
 QRadioButton::indicator:hover {
@@ -290,35 +290,35 @@ QRadioButton::indicator:checked {
     background-color: {{text_on_accent}};
 }
 
-/* 水平滑块 */
+/* macOS 极简精密水平滑块 */
 QSlider::groove:horizontal {
     background-color: {{track}};
-    height: {{px:5}}px;
-    border-radius: {{px:2.5}}px;
+    height: {{px:4}}px;
+    border-radius: {{px:2}}px;
     border: none;
 }
 
 QSlider::sub-page:horizontal {
     background-color: {{accent}};
-    height: {{px:5}}px;
-    border-radius: {{px:2.5}}px;
+    height: {{px:4}}px;
+    border-radius: {{px:2}}px;
     border: none;
 }
 
 QSlider::handle:horizontal {
     background-color: #FFFFFF;
-    border: 1.5px solid {{accent}};
+    border: 1px solid {{border_strong}};
     border-radius: {{px:8}}px;
     width: {{px:16}}px;
     height: {{px:16}}px;
-    margin: -{{px:5.5}}px 0 -{{px:5.5}}px 0;
+    margin: -{{px:6}}px 0 -{{px:6}}px 0;
 }
 
 QSlider::handle:horizontal:hover {
-    border: 2px solid {{accent_hover}};
+    border: 1.5px solid {{accent}};
 }
 
-/* 滚动区与细滚动条 */
+/* 滚动区与 macOS 细胶囊滚动条 */
 QScrollArea {
     background: transparent;
     border: none;
@@ -326,8 +326,8 @@ QScrollArea {
 
 QScrollBar:vertical {
     background: transparent;
-    width: {{px:7}}px;
-    margin: {{px:2}}px 0px {{px:2}}px 0px;
+    width: {{px:6}}px;
+    margin: {{px:3}}px 0px {{px:3}}px 0px;
 }
 
 QScrollBar::handle:vertical {
@@ -352,7 +352,7 @@ QScrollBar::sub-page:vertical {
     background: transparent;
 }
 
-/* 复选框 */
+/* macOS 圆润复选框 */
 QCheckBox {
     spacing: 8px;
     font-weight: 400;
@@ -366,7 +366,7 @@ QCheckBox::indicator {
     height: {{cb_ind}}px;
     border-radius: {{cb_corner}}px;
     border: 1.5px solid {{border_strong}};
-    background-color: {{surface_sunken}};
+    background-color: {{surface}};
 }
 
 QCheckBox::indicator:hover {

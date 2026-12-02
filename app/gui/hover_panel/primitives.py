@@ -245,41 +245,33 @@ class FrostedGlassTile(QFrame):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
+        # Apple Control Center × Dusk/Ribbon 磨砂子卡（去跟手蓝光与硬编码冷蓝，保留顶部 1px 光学反射边）
         g = QLinearGradient(0.0, r.top(), 0.0, r.bottom())
         if self._dark:
-            g.setColorAt(0.0, QColor(255, 255, 255, int(20 + 16 * hv)))
-            g.setColorAt(1.0, QColor(255, 255, 255, int(12 + 12 * hv)))
-            bd_c = QColor(255, 255, 255, int(30 + 36 * hv))
+            g.setColorAt(0.0, QColor(255, 255, 255, int(18 + 14 * hv)))
+            g.setColorAt(1.0, QColor(255, 255, 255, int(10 + 10 * hv)))
+            bd_c = QColor(255, 255, 255, int(26 + 32 * hv))
         else:
-            g.setColorAt(0.0, motion.blend_color(QColor(255, 255, 255, 232), QColor("#F4F8FF"), hv * 0.7))
-            g.setColorAt(1.0, motion.blend_color(QColor(247, 250, 254, 224), QColor("#EFF5FF"), hv * 0.6))
+            base_top = QColor(255, 255, 255, 238)
+            base_bot = QColor(250, 250, 252, 228)
+            hov_c = QColor(t.surface_hover)
+            hov_c.setAlpha(242)
+            g.setColorAt(0.0, motion.blend_color(base_top, hov_c, hv * 0.55))
+            g.setColorAt(1.0, motion.blend_color(base_bot, hov_c, hv * 0.45))
             bd_c = motion.blend_color(
-                QColor(t.border), QColor(t.accent if self._interactive else t.border_strong), hv * 0.75
+                QColor(t.border), QColor(t.accent if self._interactive else t.border_strong), hv * 0.65
             )
 
         p.setPen(QPen(bd_c, 1.0))
         p.setBrush(g)
         p.drawRoundedRect(r, rad, rad)
 
-        if hv > 0.02 and self._cursor_pos is not None:
-            spot_r = max(r.width() * 0.42, 76.0 * self._scale)
-            spot = QRadialGradient(self._cursor_pos, spot_r)
-            if self._dark:
-                spot.setColorAt(0.0, QColor(255, 255, 255, int(34 * hv)))
-                spot.setColorAt(1.0, QColor(255, 255, 255, 0))
-            else:
-                spot.setColorAt(0.0, QColor(37, 99, 235, int(16 * hv)))
-                spot.setColorAt(1.0, QColor(255, 255, 255, 0))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(spot)
-            p.drawRoundedRect(r.adjusted(0.8, 0.8, -0.8, -0.8), max(3.0, rad - 0.8), max(3.0, rad - 0.8))
-
         rim = QLinearGradient(0.0, r.top(), 0.0, r.bottom())
-        rim.setColorAt(0.0, QColor(255, 255, 255, int((52 + 24 * hv) if self._dark else 235)))
-        rim.setColorAt(0.45, QColor(255, 255, 255, 14 if self._dark else 110))
+        rim.setColorAt(0.0, QColor(255, 255, 255, int((46 + 20 * hv) if self._dark else 240)))
+        rim.setColorAt(0.40, QColor(255, 255, 255, 12 if self._dark else 105))
         rim.setColorAt(1.0, QColor(255, 255, 255, 0))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(rim, 0.9))
+        p.setPen(QPen(rim, 0.85))
         p.drawRoundedRect(r.adjusted(1.0, 1.0, -1.0, -1.0), max(3.0, rad - 1.0), max(3.0, rad - 1.0))
         p.end()
 
@@ -314,17 +306,18 @@ class HoverPill(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if self._dark:
-            alpha_bg = int((42 if self._active else 0) + (28 if not self._active else 18) * hv)
-            alpha_bd = int((62 if self._active else 0) + 40 * hv)
+            alpha_bg = int((38 if self._active else 0) + (24 if not self._active else 16) * hv)
+            alpha_bd = int((54 if self._active else 0) + 34 * hv)
             p.setBrush(QColor(255, 255, 255, min(255, alpha_bg)))
             p.setPen(QPen(QColor(255, 255, 255, min(255, alpha_bd)), 0.85) if alpha_bd > 8 else Qt.PenStyle.NoPen)
         else:
+            ac = QColor(tokens.get_tokens(False).accent)
             if self._active:
-                p.setBrush(QColor(37, 99, 235, int(20 + 12 * hv)))
-                p.setPen(QPen(QColor(37, 99, 235, int(68 + 32 * hv)), 0.9))
+                p.setBrush(QColor(ac.red(), ac.green(), ac.blue(), int(18 + 12 * hv)))
+                p.setPen(QPen(QColor(ac.red(), ac.green(), ac.blue(), int(64 + 28 * hv)), 0.85))
             else:
-                p.setBrush(QColor(15, 23, 42, int(14 * hv)))
-                p.setPen(QPen(QColor(15, 23, 42, int(22 * hv)), 0.85))
+                p.setBrush(QColor(29, 29, 31, int(13 * hv)))
+                p.setPen(QPen(QColor(29, 29, 31, int(20 * hv)), 0.85))
         p.drawRoundedRect(r, rad, rad)
         p.end()
 

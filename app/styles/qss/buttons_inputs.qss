@@ -1,4 +1,4 @@
-/* buttons_inputs.qss — 独立原子按钮与输入框片段（供局部场景按需编译） */
+/* buttons_inputs.qss — Apple HIG 原子按钮与输入框片段（供局部场景按需编译） */
 
 QPushButton[variant="primary"] {
     background-color: {{accent}};

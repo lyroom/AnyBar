@@ -5,47 +5,21 @@ import sys
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtCore import QBuffer, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen
+from PySide6.QtCore import QBuffer, Qt
+from PySide6.QtGui import QImage, QPainter
+
+from app.styles.icons import paint_app_icon
 
 SIZES = [16, 24, 32, 48, 64, 128, 256]
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 
 
 def render(size: int) -> QImage:
-    """绘制 Apple iOS/macOS 风格圆角矩形 + 深底黄绿活动环应用图标。"""
+    """绘制 macOS Sequoia Squircle 风格应用图标（与 app.styles.icons 同源）。"""
     img = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-    s = float(size)
-    rect = QRectF(s * 0.06, s * 0.06, s * 0.88, s * 0.88)
-    bg = QLinearGradient(0.0, rect.top(), 0.0, rect.bottom())
-    bg.setColorAt(0.0, QColor("#1E293B"))
-    bg.setColorAt(1.0, QColor("#0F172A"))
-    p.setPen(QPen(QColor(255, 255, 255, 45), max(1.0, s * 0.03)))
-    p.setBrush(bg)
-    p.drawRoundedRect(rect, s * 0.22, s * 0.22)
-
-    r = s * 0.27
-    cx, cy = s * 0.5, s * 0.5
-    stroke = max(2.2, s * 0.11)
-    ring_rect = QRectF(cx - r, cy - r, 2.0 * r, 2.0 * r)
-    track_pen = QPen(QColor(255, 255, 255, 45), stroke)
-    track_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    p.setPen(track_pen)
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawEllipse(ring_rect)
-
-    arc_grad = QLinearGradient(ring_rect.left(), ring_rect.top(),
-                               ring_rect.right(), ring_rect.bottom())
-    arc_grad.setColorAt(0.0, QColor("#FBBF24"))
-    arc_grad.setColorAt(1.0, QColor("#10B981"))
-    arc_pen = QPen(arc_grad, stroke)
-    arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    p.setPen(arc_pen)
-    p.drawArc(ring_rect, 90 * 16, -int(275 * 16))
+    paint_app_icon(p, float(size))
     p.end()
     return img
 

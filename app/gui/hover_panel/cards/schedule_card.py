@@ -147,7 +147,7 @@ class HeaderSection(TierCard):
         self.title = make_label("AnyBar", 14.5 * scale, t.text, 700, role="primary")
         self.title.setMinimumWidth(0)
         th.addWidget(self.title, 1, Qt.AlignmentFlag.AlignVCenter)
-        self.state_chip = Badge("● 进行中", t.ok, t.ok_soft, scale, weight=600, tone="ok")
+        self.state_chip = Badge("进行中", t.ok, t.ok_soft, scale, weight=600, tone="ok")
         th.addWidget(self.state_chip, 0, Qt.AlignmentFlag.AlignVCenter)
         v.addWidget(top)
 
@@ -196,7 +196,7 @@ class HeaderSection(TierCard):
         if cur:
             self.title.setText(str(cur.get("text", "")))
             self.chip_time.setText(f"{cur.get('start', '')} - {cur.get('end', '')}")
-            self.state_chip.setText("● 进行中")
+            self.state_chip.setText("进行中")
             self.state_chip.restyle(t.ok, t.ok_soft, tone="ok")
             apply_label_color(self.remain_lbl, t.warn, role="warn")
             pct = int(round(frac * 100))
@@ -206,19 +206,19 @@ class HeaderSection(TierCard):
             self._mid.show()
             self.bar.show()
             if nxt:
-                self.next_text.setText(f"▸ 接下来 {nxt.get('start', '')} · {nxt.get('text', '')}")
+                self.next_text.setText(f"接下来 {nxt.get('start', '')} {nxt.get('text', '')}")
             else:
-                self.next_text.setText("▸ 今日后续无排程")
+                self.next_text.setText("今日后续无排程")
         else:
             self.title.setText(default_text)
-            self.state_chip.setText("○ 空闲")
+            self.state_chip.setText("空闲")
             self.state_chip.restyle(t.text_secondary, t.surface_elevated, tone="neutral")
             self._mid.hide()
             self.bar.hide()
             if nxt:
-                self.next_text.setText(f"{now_hm}  ·  ▸ 接下来 {nxt.get('start', '')} · {nxt.get('text', '')}")
+                self.next_text.setText(f"{now_hm}  接下来 {nxt.get('start', '')} {nxt.get('text', '')}")
             else:
-                self.next_text.setText(f"{now_hm}  ·  今日日程已全部结束")
+                self.next_text.setText(f"{now_hm}  今日日程已全部结束")
 
     def set_bar_color(self, color: str) -> None:
         t = tokens.get_tokens(self._dark)

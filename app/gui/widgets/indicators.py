@@ -96,6 +96,7 @@ class AnimatedProgressBar(QWidget):
             self.update()
 
     def paintEvent(self, event):
+        t = tokens.get_tokens(self._dark)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         h = self._bar_h
@@ -104,20 +105,10 @@ class AnimatedProgressBar(QWidget):
         r = h / 2.0
         track_rect = QRectF(0.0, y, w, h)
 
-        track_grad = QLinearGradient(0.0, y, 0.0, y + h)
-        if self._dark:
-            track_grad.setColorAt(0.0, QColor(12, 15, 22, 220))
-            track_grad.setColorAt(1.0, QColor(42, 48, 62, 210))
-        else:
-            track_grad.setColorAt(0.0, QColor(203, 213, 225, 215))
-            track_grad.setColorAt(1.0, QColor(232, 238, 246, 235))
+        # Apple 极简柔和凹槽轨道（去冗余塑料反光与厚重阴影）
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(track_grad)
+        p.setBrush(QColor(t.track))
         p.drawRoundedRect(track_rect, r, r)
-
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor(0, 0, 0, 42 if self._dark else 26), 0.8))
-        p.drawRoundedRect(track_rect.adjusted(0.4, 0.4, -0.4, -0.4), max(1.0, r - 0.4), max(1.0, r - 0.4))
 
         disp = self._tween.value
         if disp > 0.002:
@@ -125,40 +116,23 @@ class AnimatedProgressBar(QWidget):
             fill_rect = QRectF(0.0, y, fill_w, h)
 
             grad = QLinearGradient(0.0, y, fill_w, y)
-            grad.setColorAt(0.0, self._color.darker(106))
-            grad.setColorAt(0.65, self._color)
-            grad.setColorAt(1.0, self._color.lighter(118))
+            grad.setColorAt(0.0, self._color)
+            grad.setColorAt(1.0, self._color.lighter(108) if self._dark else self._color.darker(104))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(grad)
             p.drawRoundedRect(fill_rect, r, r)
 
-            hl_h = max(1.5, h * 0.44)
-            hl_rect = QRectF(1.0, y + 0.5, max(2.0, fill_w - 2.0), hl_h)
-            hl_grad = QLinearGradient(0.0, hl_rect.top(), 0.0, hl_rect.bottom())
-            hl_grad.setColorAt(0.0, QColor(255, 255, 255, 130 if not self._dark else 96))
-            hl_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
-            p.setBrush(hl_grad)
-            p.drawRoundedRect(hl_rect, hl_h / 2.0, hl_h / 2.0)
-
+            # 入场极轻柔光泽扫过（克制高光，无刺眼白带与端头光斑）
             sh = self._sheen.value
             if -0.25 < sh < 1.25 and fill_w > h * 1.6:
                 cx = fill_w * sh
-                band = max(24.0 * self._scale, fill_w * 0.28)
+                band = max(22.0 * self._scale, fill_w * 0.24)
                 sg = QLinearGradient(cx - band, y, cx + band, y)
                 sg.setColorAt(0.0, QColor(255, 255, 255, 0))
-                sg.setColorAt(0.5, QColor(255, 255, 255, 135))
+                sg.setColorAt(0.5, QColor(255, 255, 255, 62 if self._dark else 84))
                 sg.setColorAt(1.0, QColor(255, 255, 255, 0))
                 p.setBrush(sg)
                 p.drawRoundedRect(fill_rect, r, r)
-
-            if 0.04 < disp < 0.995:
-                tip_x = fill_w - r
-                tip_y = y + r
-                tip_glow = QRadialGradient(tip_x, tip_y, r * 1.35)
-                tip_glow.setColorAt(0.0, QColor(255, 255, 255, 155))
-                tip_glow.setColorAt(1.0, QColor(255, 255, 255, 0))
-                p.setBrush(tip_glow)
-                p.drawEllipse(QPointF(tip_x, tip_y), r * 1.1, r * 1.1)
         p.end()
 
 
@@ -258,16 +232,10 @@ class AnimatedCircularGauge(QWidget):
             deg = min(360.0, 360.0 * disp)
             span = int(round(deg * 16))
             base_c = QColor(self._color) if self._color else QColor(tokens.load_tier_color(self._ratio, self._dark))
-            glow_c = QColor(base_c)
-            glow_c.setAlpha(42 if self._dark else 30)
-            glow_pen = QPen(glow_c, stroke_w + 2.4 * self._scale)
-            glow_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            p.setPen(glow_pen)
-            p.drawArc(rect, 90 * 16, -span)
-
+            # Apple 精密圆环：清晰无溢色霓虹外晕，微幅顶底明度层次
             arc_grad = QLinearGradient(rect.left(), rect.top(), rect.right(), rect.bottom())
-            arc_grad.setColorAt(0.0, base_c.lighter(122))
-            arc_grad.setColorAt(1.0, base_c.darker(106))
+            arc_grad.setColorAt(0.0, base_c.lighter(110))
+            arc_grad.setColorAt(1.0, base_c)
             arc_pen = QPen(arc_grad, stroke_w)
             arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(arc_pen)
@@ -336,31 +304,28 @@ class PulseStatusDot(QWidget):
         elapsed = time.monotonic() - self._t0
         speed = 3.6 if self._urgent else 2.1
         pulse = 0.5 + 0.5 * math.sin(elapsed * speed) if self._animated else 0.5
-        r_core = (2.8 + (0.28 * pulse if self._urgent else 0.0)) * self._scale
-        r_glow = (4.6 + (1.7 if self._urgent else 1.2) * pulse) * self._scale
+        r_core = (2.6 + (0.22 * pulse if self._urgent else 0.0)) * self._scale
+        r_glow = (4.2 + (1.4 if self._urgent else 0.8) * pulse) * self._scale
 
-        glow = QRadialGradient(cx, cy, r_glow)
-        a_peak = int((135 + 95 * pulse) if self._urgent else (90 + 75 * pulse)) if self._animated else 95
-        glow.setColorAt(0.0, QColor(self._color.red(), self._color.green(), self._color.blue(), min(255, a_peak)))
-        glow.setColorAt(1.0, QColor(self._color.red(), self._color.green(), self._color.blue(), 0))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(glow)
-        p.drawEllipse(QPointF(cx, cy), r_glow, r_glow)
+        if self._animated or self._urgent:
+            glow = QRadialGradient(cx, cy, r_glow)
+            a_peak = int((96 + 70 * pulse) if self._urgent else (48 + 42 * pulse))
+            glow.setColorAt(0.0, QColor(self._color.red(), self._color.green(), self._color.blue(), min(255, a_peak)))
+            glow.setColorAt(1.0, QColor(self._color.red(), self._color.green(), self._color.blue(), 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(glow)
+            p.drawEllipse(QPointF(cx, cy), r_glow, r_glow)
 
         if self._animated and self._urgent:
             wave = (elapsed * 0.85) % 1.0
-            wr = r_core + wave * (3.6 * self._scale)
-            wa = int(175 * (1.0 - wave))
+            wr = r_core + wave * (3.2 * self._scale)
+            wa = int(145 * (1.0 - wave))
             if wa > 8:
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(QColor(self._color.red(), self._color.green(), self._color.blue(), wa), max(1.0, 1.1 * self._scale)))
+                p.setPen(QPen(QColor(self._color.red(), self._color.green(), self._color.blue(), wa), max(1.0, 1.0 * self._scale)))
                 p.drawEllipse(QPointF(cx, cy), wr, wr)
 
-        bead = QRadialGradient(cx - r_core * 0.30, cy - r_core * 0.30, r_core * 1.4)
-        bead.setColorAt(0.0, self._color.lighter(155))
-        bead.setColorAt(0.45, self._color)
-        bead.setColorAt(1.0, self._color.darker(118))
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(bead)
+        p.setBrush(self._color)
         p.drawEllipse(QPointF(cx, cy), r_core, r_core)
         p.end()

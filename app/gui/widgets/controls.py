@@ -45,7 +45,7 @@ class ToggleSwitch(QAbstractButton):
         self._update_fixed_metrics()
 
     def _track_size(self) -> tuple[float, float]:
-        return 38.0 * self._scale, 21.0 * self._scale
+        return 38.0 * self._scale, 22.0 * self._scale
 
     def _update_fixed_metrics(self) -> None:
         tw, th = self._track_size()
@@ -115,10 +115,12 @@ class ToggleSwitch(QAbstractButton):
         hv = self._hover_tween.value
         pr = self._press_tween.value
 
+        # Apple macOS / iOS 经典系统绿开关轨道（关闭态中性灰、开启态 #34C759 / #30D158）
         off_bg = QColor(t.surface_hover if self._dark else t.border_strong)
         if hv > 0.01:
-            off_bg = motion.blend_color(off_bg, QColor(t.border_strong if self._dark else t.text_muted), hv * 0.4)
-        on_bg = motion.blend_color(QColor(t.accent), QColor(t.accent_hover), hv * 0.65)
+            off_bg = motion.blend_color(off_bg, QColor(t.border_strong if self._dark else t.text_muted), hv * 0.32)
+        on_base = QColor(t.ok_solid)
+        on_bg = motion.blend_color(on_base, on_base.lighter(108) if self._dark else on_base.darker(106), hv * 0.55)
         track_col = motion.blend_color(off_bg, on_bg, pos)
         if not self.isEnabled():
             track_col.setAlpha(110)
@@ -129,22 +131,18 @@ class ToggleSwitch(QAbstractButton):
         p.setBrush(track_col)
         p.drawRoundedRect(track_rect, rad, rad)
 
-        rim_c = QColor(255, 255, 255, 34 if self._dark else 90)
-        p.setPen(QPen(rim_c, 0.8))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(track_rect.adjusted(0.5, 0.5, -0.5, -0.5), rad - 0.5, rad - 0.5)
-
-        margin = 2.6 * self._scale
+        margin = 2.0 * self._scale
         knob_d = th - margin * 2.0
-        stretch = pr * 3.0 * self._scale
+        stretch = pr * 3.2 * self._scale
         knob_w = knob_d + stretch
         travel = tw - margin * 2.0 - knob_w
         kx = tx + margin + travel * pos
         ky = ty + margin
 
+        # 精致接触投影
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, 48 if self._dark else 32))
-        p.drawRoundedRect(QRectF(kx, ky + 1.0, knob_w, knob_d), knob_d / 2.0, knob_d / 2.0)
+        p.setBrush(QColor(0, 0, 0, 52 if self._dark else 30))
+        p.drawRoundedRect(QRectF(kx, ky + 1.0 * self._scale, knob_w, knob_d), knob_d / 2.0, knob_d / 2.0)
 
         p.setBrush(QColor("#FFFFFF"))
         p.drawRoundedRect(QRectF(kx, ky, knob_w, knob_d), knob_d / 2.0, knob_d / 2.0)
@@ -263,10 +261,11 @@ class SlidingSegmentedControl(QWidget):
         w, h = float(self.width()), float(self.height())
         outer_r = float(tokens.spx(10, self._scale, lo=6))
         pad = 3.0 * self._scale
-        inner_r = max(4.0, outer_r - pad * 0.7)
+        inner_r = max(4.0, outer_r - pad * 0.72)
 
+        # macOS Sequoia 分段控件底槽：柔和内凹井，去硬边框感
         track_rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
-        p.setPen(QPen(QColor(t.border), 1.0))
+        p.setPen(QPen(QColor(255, 255, 255, 18) if self._dark else QColor(29, 29, 31, 14), 1.0))
         p.setBrush(QColor(t.surface_sunken))
         p.drawRoundedRect(track_rect, outer_r, outer_r)
 
@@ -277,31 +276,33 @@ class SlidingSegmentedControl(QWidget):
             hx = pad + self._hover_idx * sw + 1.0
             hover_rect = QRectF(hx, pad + 1.0, sw - 2.0, inner_h - 2.0)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, 14) if self._dark else QColor(15, 23, 42, 10))
+            p.setBrush(QColor(255, 255, 255, 12) if self._dark else QColor(29, 29, 31, 9))
             p.drawRoundedRect(hover_rect, inner_r, inner_r)
 
         pill_x = pad + self._pill_pos.value * sw
         pill_rect = QRectF(pill_x, pad, sw, inner_h)
 
+        # 选中滑块柔和接触影
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, 48 if self._dark else 20))
-        p.drawRoundedRect(pill_rect.adjusted(0.5, 1.2, -0.5, 0.4), inner_r, inner_r)
+        p.setBrush(QColor(0, 0, 0, 56 if self._dark else 20))
+        p.drawRoundedRect(pill_rect.adjusted(0.5, 1.1, -0.5, 0.5), inner_r, inner_r)
 
+        # Ribbon / Dusk 精密受光浮块（浅色纯白陶瓷，深色烟熏石墨）
         pill_grad = QLinearGradient(0.0, pill_rect.top(), 0.0, pill_rect.bottom())
         if self._dark:
-            pill_grad.setColorAt(0.0, QColor("#2A303D"))
-            pill_grad.setColorAt(1.0, QColor("#222733"))
+            pill_grad.setColorAt(0.0, QColor(t.surface_hover))
+            pill_grad.setColorAt(1.0, QColor(t.surface_elevated))
         else:
-            pill_grad.setColorAt(0.0, QColor("#FFFFFF"))
-            pill_grad.setColorAt(1.0, QColor("#FAFBFD"))
-        p.setPen(QPen(QColor(t.border_strong if self._dark else t.border), 1.0))
+            pill_grad.setColorAt(0.0, QColor(t.surface))
+            pill_grad.setColorAt(1.0, QColor(t.surface_elevated))
+        p.setPen(QPen(QColor(255, 255, 255, 28) if self._dark else QColor(29, 29, 31, 16), 1.0))
         p.setBrush(pill_grad)
         p.drawRoundedRect(pill_rect.adjusted(0.5, 0.5, -0.5, -0.5), inner_r, inner_r)
 
-        rim = QColor(255, 255, 255, 42 if self._dark else 220)
-        p.setPen(QPen(rim, 0.9))
+        rim = QColor(255, 255, 255, 42 if self._dark else 230)
+        p.setPen(QPen(rim, 0.85))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(pill_rect.adjusted(1.2, 1.2, -1.2, -1.2), max(3.0, inner_r - 0.8), max(3.0, inner_r - 0.8))
+        p.drawRoundedRect(pill_rect.adjusted(1.1, 1.1, -1.1, -1.1), max(3.0, inner_r - 0.8), max(3.0, inner_r - 0.8))
 
         pos = self._pill_pos.value
         for i, label in enumerate(self._items):
@@ -395,7 +396,7 @@ class AnimatedIconButton(QPushButton):
         ic_color = motion.blend_color(QColor(t.icon_muted), active_fg, max(hv, pr))
         ic_side = min(w, h) * 0.56 * (1.0 - 0.06 * pr)
         ic_rect = QRectF((w - ic_side) / 2.0, (h - ic_side) / 2.0 + 0.6 * pr, ic_side, ic_side)
-        icons.paint_icon(p, ic_rect, self._icon_name, ic_color, pen_w=1.55)
+        icons.paint_icon(p, ic_rect, self._icon_name, ic_color, pen_w=1.65)
         p.end()
 
 

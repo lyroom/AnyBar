@@ -1,9 +1,9 @@
-/* dialogs.qss — 子向导弹窗（如 CodingPlanDialog）专属样式补充 */
+/* dialogs.qss — 子向导弹窗（如 CodingPlanDialog）Apple 精密样式补充 */
 
 QFrame#wizardTipCard {
     background-color: {{accent_soft}};
     border: 1px solid {{accent_border}};
-    border-radius: {{px:10}}px;
+    border-radius: {{px:11}}px;
 }
 
 QLabel#wizardStatus {

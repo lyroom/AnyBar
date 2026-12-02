@@ -118,22 +118,22 @@ CHECK_ACCENT_HOVER = tokens.LIGHT_TOKENS.accent_hover
 
 def check_icon_path(size: int = 16) -> str:
     size = max(12, int(round(size)))
-    path = os.path.join(tempfile.gettempdir(), "anybar", f"check_v4_{size}.png")
+    path = os.path.join(tempfile.gettempdir(), "anybar", f"check_v5_sf_{size}.png")
     if os.path.exists(path):
         return path
     pm = QPixmap(size, size)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    pen = QPen(QColor("#FFFFFF"), max(1.6, size * 0.105))
+    pen = QPen(QColor("#FFFFFF"), max(1.8, size * 0.125))
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
     s = float(size)
     p.drawPolyline([
-        QPointF(s * 0.25, s * 0.52),
-        QPointF(s * 0.44, s * 0.70),
-        QPointF(s * 0.76, s * 0.32),
+        QPointF(s * 0.24, s * 0.52),
+        QPointF(s * 0.43, s * 0.71),
+        QPointF(s * 0.77, s * 0.31),
     ])
     p.end()
     try:
@@ -286,21 +286,21 @@ def combo_arrow_url(dark: bool, scale: float | None = None) -> tuple[str, int, i
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    pen = QPen(QColor(t.text_muted), max(1.8, 1.65 * scale))
+    pen = QPen(QColor(t.text_muted), max(1.8, 1.75 * scale))
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
     p.drawPolyline([
-        QPointF(w * 0.22, h * 0.30),
-        QPointF(w * 0.50, h * 0.68),
-        QPointF(w * 0.78, h * 0.30),
+        QPointF(w * 0.24, h * 0.32),
+        QPointF(w * 0.50, h * 0.66),
+        QPointF(w * 0.76, h * 0.32),
     ])
     p.end()
     d = os.path.join(tempfile.gettempdir(), "anybar")
     url = ""
     try:
         os.makedirs(d, exist_ok=True)
-        tag = f"v4_{'dark' if dark else 'light'}_{w}x{h}"
+        tag = f"v5_sf_{'dark' if dark else 'light'}_{w}x{h}"
         path = os.path.join(d, f"combo_arrow_{tag}.png")
         if pm.save(path, "PNG"):
             url = path.replace("\\", "/")
@@ -391,10 +391,10 @@ def hover_panel_qss(dark: bool, scale: float = 1.0) -> str:
 
 
 def settings_qss(dark: bool, cb_ind_size: int = 18, scale: float = 1.0) -> str:
-    """设置中心与向导弹窗共用的统一 Liquid Fluent 样式表（由 common + settings + buttons_inputs 模板编译）。"""
+    """设置中心与向导弹窗共用的统一 Apple HIG × Hallmark 样式表（由 common + settings + buttons_inputs 模板编译）。"""
     ind = max(16, int(round(cb_ind_size)))
     img = check_icon_path(int(round(ind * 0.92))).replace("\\", "/")
-    corner = max(4, int(round(ind * 0.30)))
+    corner = max(5, int(round(ind * 0.34)))
     return qss_engine.compile_bundle(
         ("common", "settings", "buttons_inputs"),
         dark=dark,

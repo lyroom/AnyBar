@@ -366,7 +366,7 @@ class BarStylePage(BaseSettingsPage):
         rad = ctx.px(tokens.RADIUS["control"])
         for key, btn in self.color_buttons.items():
             c = self._colors.get(key, "#FFFFFF")
-            fg = "#FFFFFF" if QColor(c).lightness() < 128 else "#11151C"
+            fg = "#FFFFFF" if QColor(c).lightness() < 128 else tokens.LIGHT_TOKENS.text
             btn.setStyleSheet(
                 f"QPushButton {{ background-color: {c}; color: {fg};"
                 f" padding: 0px {ctx.px(11)}px; min-width: {ctx.px(76)}px;"

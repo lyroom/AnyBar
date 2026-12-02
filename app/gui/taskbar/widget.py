@@ -120,9 +120,9 @@ class BarWidget(QWidget):
         self._font_row2 = QFont()
         self._font_quota_name = QFont()
         self._font_quota_val = QFont()
-        self._row1_color = QColor("#FFFFFF")
-        self._row2_color = QColor("#38BDF8")
-        self._dot_color = QColor("#F59E0B")
+        self._row1_color = QColor(tokens.DARK_TOKENS.text)
+        self._row2_color = QColor(tokens.DARK_TOKENS.info)
+        self._dot_color = QColor(tokens.DARK_TOKENS.warn_solid)
         self._row1 = ""
         self._row2 = ""
         self._speed = 30.0

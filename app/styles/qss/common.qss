@@ -1,4 +1,4 @@
-/* common.qss — AnyBar 通用语义样式规则（所有窗口共享） */
+/* common.qss — AnyBar 通用语义样式规则（Apple HIG × Hallmark 工艺，所有窗口共享） */
 
 /* 透明无边框容器 */
 QWidget[transparent="true"],
@@ -73,17 +73,17 @@ QLabel[role="violet"] {
     border: none;
 }
 
-/* 水平 / 垂直细分割线 */
+/* 1px 极细发丝分割线（Hallmark hairline） */
 QFrame[role="divider"] {
     background-color: {{divider}};
     border: none;
 }
 
-/* Toast 横幅提示 */
+/* macOS 悬浮胶囊 Toast 提示条 */
 QFrame#toastBanner {
     background-color: {{surface_elevated}};
-    border: 1px solid {{accent}};
-    border-radius: {{px:10}}px;
+    border: 1px solid {{border_strong}};
+    border-radius: {{px:12}}px;
 }
 QFrame#toastBanner[kind="ok"] {
     border-color: {{ok}};

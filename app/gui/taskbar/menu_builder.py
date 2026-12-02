@@ -129,7 +129,7 @@ class BarContextMenuBuilder:
         menu = QMenu(bar)
         menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
         mf = QFont()
-        mf.setFamilies(["Microsoft YaHei UI", "Segoe UI", "Segoe UI Emoji"])
+        mf.setFamilies(list(tokens.FONT_TEXT) + ["Segoe UI Emoji"])
         mf.setPixelSize(max(12, int(round(13 * scale))))
         mf.setWeight(QFont.Weight.Medium)
         mf.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)

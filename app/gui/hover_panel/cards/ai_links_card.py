@@ -41,8 +41,9 @@ class AiIconBadge(QWidget):
     ) -> None:
         super().__init__(parent)
         self._link = dict(link)
-        brand_color = str(self._link.get("color", "") or "#3B82F6")
-        self._brand = QColor(brand_color) if QColor(brand_color).isValid() else QColor("#3B82F6")
+        fallback_accent = tokens.get_tokens(dark).accent
+        brand_color = str(self._link.get("color", "") or fallback_accent)
+        self._brand = QColor(brand_color) if QColor(brand_color).isValid() else QColor(fallback_accent)
         self._dark = bool(dark)
         self._scale = max(1.0, float(scale))
         sz = tokens.spx(32, self._scale, lo=26)
@@ -57,9 +58,9 @@ class AiIconBadge(QWidget):
 
         has_real = ai_icons.resolve_icon_file(self._link) is not None
         if has_real:
-            # 真实品牌图标使用中性柔和底托，避免与多彩 Logo 串色
-            bg = QColor(255, 255, 255, 22 if self._dark else 235)
-            bd = QColor(255, 255, 255, 36) if self._dark else QColor(15, 23, 42, 24)
+            # 真实品牌图标使用 Apple 中性柔和底托，避免与多彩 Logo 串色
+            bg = QColor(255, 255, 255, 20 if self._dark else 242)
+            bd = QColor(255, 255, 255, 32) if self._dark else QColor(29, 29, 31, 20)
             p.setPen(QPen(bd, 1.0))
             p.setBrush(bg)
             p.drawRoundedRect(r, rad, rad)
@@ -68,9 +69,9 @@ class AiIconBadge(QWidget):
             ai_icon_cache.paint_ai_link_icon(p, ic_rect, self._link, dark=self._dark, corner_ratio=0.22)
         else:
             bg = QColor(self._brand)
-            bg.setAlpha(42 if self._dark else 26)
+            bg.setAlpha(38 if self._dark else 22)
             bd = QColor(self._brand)
-            bd.setAlpha(95 if self._dark else 65)
+            bd.setAlpha(86 if self._dark else 58)
             p.setPen(QPen(bd, 1.0))
             p.setBrush(bg)
             p.drawRoundedRect(r, rad, rad)
