@@ -70,6 +70,7 @@ class SettingsDialog(QDialog):
 
         theme.apply_theme_mode_from_cfg(cfg)
         self._dark = theme.is_system_dark()
+        self._preset = theme.get_theme_preset()
         self._scale = _dlg_scale()
         self._apply_base_font()
         self._metrics = SettingsMetrics.from_scale(self._scale)
@@ -103,7 +104,10 @@ class SettingsDialog(QDialog):
         self._schedule_page = SchedulePage()
         self._todo_page = TodoPage()
         self._bar_style_page = BarStylePage()
-        self._appearance_page = AppearancePage(self._on_theme_mode_selected)
+        self._appearance_page = AppearancePage(
+            self._on_theme_mode_selected,
+            self._on_theme_preset_selected,
+        )
         self._extensions_page = ExtensionsPage(self._quota_sync)
         self._plugins_page = PluginsPage()
         self._pages: list[BaseSettingsPage] = [
@@ -437,6 +441,27 @@ class SettingsDialog(QDialog):
     def _on_theme_mode_selected(self, mode: str) -> None:
         self._apply_live_theme_mode(mode, show_toast=False)
 
+    def _on_theme_preset_selected(self, preset: str) -> None:
+        self._apply_live_theme_preset(preset, show_toast=False)
+
+    def _refresh_visual_shell(self, cur_tab: int) -> None:
+        """重新编译样式表并重建子页以立即反映深浅模式或材质预设切换。"""
+        self.setStyleSheet(theme.settings_qss(self._dark, self._metrics.cb_ind, self._scale))
+        try:
+            hwnd = int(self.winId())
+            if hwnd:
+                glass.style_titlebar(hwnd, self._dark)
+        except Exception:
+            pass
+        self._rebuild_ui()
+        self._load()
+        self._connect_preview()
+        self._seg.setCurrentIndex(cur_tab, notify=False)
+        self._stack.setCurrentIndex(cur_tab)
+        if self._toast is not None:
+            self._toast.set_dark_scale(self._dark, self._scale)
+            self._toast.raise_()
+
     def _apply_live_theme_mode(self, mode: str, show_toast: bool = False) -> None:
         cur_tab = self._seg.currentIndex() if hasattr(self, "_seg") else 0
         self._collect_config()
@@ -445,27 +470,28 @@ class SettingsDialog(QDialog):
         new_dark = theme.is_system_dark()
         if new_dark != self._dark:
             self._dark = new_dark
-            self.setStyleSheet(theme.settings_qss(self._dark, self._metrics.cb_ind, self._scale))
-            try:
-                hwnd = int(self.winId())
-                if hwnd:
-                    glass.style_titlebar(hwnd, self._dark)
-            except Exception:
-                pass
-            self._rebuild_ui()
-            self._load()
-            self._connect_preview()
-            self._seg.setCurrentIndex(cur_tab, notify=False)
-            self._stack.setCurrentIndex(cur_tab)
-            if self._toast is not None:
-                self._toast.set_dark_scale(self._dark, self._scale)
-                self._toast.raise_()
+            self._refresh_visual_shell(cur_tab)
         else:
             self._appearance_page.sync_theme_mode_selection(norm)
         self._on_preview()
         if show_toast:
             label = {"auto": "跟随系统", "light": "浅色模式", "dark": "深色模式"}.get(norm, norm)
             self._show_toast(f"已切换至{label}", kind="info")
+
+    def _apply_live_theme_preset(self, preset: str, show_toast: bool = False) -> None:
+        cur_tab = self._seg.currentIndex() if hasattr(self, "_seg") else 0
+        self._collect_config()
+        norm = theme.set_theme_preset(preset)
+        self._cfg["style"]["themePreset"] = norm
+        if norm != self._preset:
+            self._preset = norm
+            self._refresh_visual_shell(cur_tab)
+        else:
+            self._appearance_page.sync_theme_preset_selection(norm)
+        self._on_preview()
+        if show_toast:
+            label = tokens.THEME_PRESET_LABELS.get(norm, norm)
+            self._show_toast(f"已切换材质预设：{label}", kind="info")
 
     # ── 底部操作栏动作 ──────────────────────────────────────────────────────
 
@@ -474,23 +500,11 @@ class SettingsDialog(QDialog):
         self._cfg = copy.deepcopy(config_mod.DEFAULT_CONFIG)
         theme.apply_theme_mode_from_cfg(self._cfg)
         new_dark = theme.is_system_dark()
-        if new_dark != self._dark:
+        new_preset = theme.get_theme_preset()
+        if new_dark != self._dark or new_preset != self._preset:
             self._dark = new_dark
-            self.setStyleSheet(theme.settings_qss(self._dark, self._metrics.cb_ind, self._scale))
-            try:
-                hwnd = int(self.winId())
-                if hwnd:
-                    glass.style_titlebar(hwnd, self._dark)
-            except Exception:
-                pass
-            self._rebuild_ui()
-            self._load()
-            self._connect_preview()
-            self._seg.setCurrentIndex(cur_tab, notify=False)
-            self._stack.setCurrentIndex(cur_tab)
-            if self._toast is not None:
-                self._toast.set_dark_scale(self._dark, self._scale)
-                self._toast.raise_()
+            self._preset = new_preset
+            self._refresh_visual_shell(cur_tab)
         else:
             self._load()
         self._on_preview()
@@ -581,6 +595,10 @@ class SettingsDialog(QDialog):
     @property
     def _theme_mode_seg(self):
         return self._appearance_page.theme_mode_seg
+
+    @property
+    def _theme_preset_seg(self):
+        return self._appearance_page.theme_preset_seg
 
     @property
     def _panel_card_items(self):

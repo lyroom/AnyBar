@@ -97,7 +97,7 @@ class HoverPanel(QWidget):
         self._data_version = 0
         self._last_render_sig = None
         self._rounded_hwnd: int = 0
-        self._applied_qss_key: tuple[bool, float] | None = None
+        self._applied_qss_key: tuple[str, bool, float] | None = None
 
         self._container = QWidget(self)
         self._container.setObjectName("panelBody")
@@ -248,7 +248,7 @@ class HoverPanel(QWidget):
         )
 
     def _apply_panel_qss(self, dark: bool, scale: float) -> None:
-        key = (bool(dark), round(float(scale), 3))
+        key = (theme.get_theme_preset(), bool(dark), round(float(scale), 3))
         if self._applied_qss_key != key:
             self._applied_qss_key = key
             self.setStyleSheet(theme.hover_panel_qss(dark, scale))
@@ -429,7 +429,7 @@ class HoverPanel(QWidget):
             )
         except Exception:
             cfg_fp = str(time.monotonic())
-        return (theme.is_system_dark(), round(float(scale), 3), self._data_version, cfg_fp)
+        return (theme.get_theme_preset(), theme.is_system_dark(), round(float(scale), 3), self._data_version, cfg_fp)
 
     def popup(self, cfg: dict, anchor_rect, width=None) -> None:
         self._anchor_cache = QRect(anchor_rect)

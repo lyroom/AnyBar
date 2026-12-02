@@ -115,7 +115,7 @@ def compile_qss(
 ) -> str:
     """编译单个独立 .qss 模板文件并按参数元组缓存结果。"""
     extra_key = tuple(sorted((str(k), str(v)) for k, v in (extra or {}).items()))
-    cache_key = (name, bool(dark), round(float(scale), 3), extra_key)
+    cache_key = (name, tokens.get_active_preset(), bool(dark), round(float(scale), 3), extra_key)
     cached = _COMPILED_CACHE.get(cache_key)
     if cached is not None:
         return cached

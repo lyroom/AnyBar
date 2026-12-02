@@ -322,6 +322,7 @@ DEFAULT_CONFIG = {
     },
     "style": {
         "themeMode": "auto",    # "auto"=跟随系统 / "light"=浅色 / "dark"=深色
+        "themePreset": "apple", # "apple"=Apple Sequoia / "ribbon"=Ribbon / "dusk"=Dusk / "console"=Console
         "fontFamily": "Microsoft YaHei UI",
         "fontSize": 10,
         "bold": True,
@@ -443,6 +444,8 @@ def load_config() -> dict:
                 style[k] = v
     if style.get("themeMode") not in ("auto", "light", "dark"):
         style["themeMode"] = "auto"
+    if style.get("themePreset") not in ("apple", "ribbon", "dusk", "console"):
+        style["themePreset"] = "apple"
     if style.get("bgMode") == "transparent":
         style["bgMode"] = "glass"
     if style.get("fontFamily") in ("黑体", "SimHei", "Microsoft YaHei"):

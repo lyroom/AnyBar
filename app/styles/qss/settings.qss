@@ -214,7 +214,7 @@ QSpinBox:focus,
 QDoubleSpinBox:focus,
 QComboBox:focus {
     background-color: {{surface}};
-    border: 1.5px solid {{accent}};
+    border: 1px solid {{accent}};
 }
 
 QComboBox:editable {

@@ -245,34 +245,26 @@ class FrostedGlassTile(QFrame):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        # Apple Control Center × Dusk/Ribbon 磨砂子卡（去跟手蓝光与硬编码冷蓝，保留顶部 1px 光学反射边）
+        # Apple Control Center × Hallmark Tinted Well（去重框感，以通透色阶替代厚描边）
         g = QLinearGradient(0.0, r.top(), 0.0, r.bottom())
         if self._dark:
-            g.setColorAt(0.0, QColor(255, 255, 255, int(18 + 14 * hv)))
-            g.setColorAt(1.0, QColor(255, 255, 255, int(10 + 10 * hv)))
-            bd_c = QColor(255, 255, 255, int(26 + 32 * hv))
+            g.setColorAt(0.0, QColor(255, 255, 255, int(14 + 14 * hv)))
+            g.setColorAt(1.0, QColor(255, 255, 255, int(9 + 10 * hv)))
+            bd_c = QColor(255, 255, 255, int(18 + 30 * hv))
         else:
-            base_top = QColor(255, 255, 255, 238)
-            base_bot = QColor(250, 250, 252, 228)
+            base_top = QColor(255, 255, 255, 206)
+            base_bot = QColor(246, 246, 249, 194)
             hov_c = QColor(t.surface_hover)
-            hov_c.setAlpha(242)
+            hov_c.setAlpha(235)
             g.setColorAt(0.0, motion.blend_color(base_top, hov_c, hv * 0.55))
             g.setColorAt(1.0, motion.blend_color(base_bot, hov_c, hv * 0.45))
             bd_c = motion.blend_color(
-                QColor(t.border), QColor(t.accent if self._interactive else t.border_strong), hv * 0.65
+                QColor(29, 29, 31, 16), QColor(t.accent if self._interactive else t.border_strong), hv * 0.65
             )
 
         p.setPen(QPen(bd_c, 1.0))
         p.setBrush(g)
         p.drawRoundedRect(r, rad, rad)
-
-        rim = QLinearGradient(0.0, r.top(), 0.0, r.bottom())
-        rim.setColorAt(0.0, QColor(255, 255, 255, int((46 + 20 * hv) if self._dark else 240)))
-        rim.setColorAt(0.40, QColor(255, 255, 255, 12 if self._dark else 105))
-        rim.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(rim, 0.85))
-        p.drawRoundedRect(r.adjusted(1.0, 1.0, -1.0, -1.0), max(3.0, rad - 1.0), max(3.0, rad - 1.0))
         p.end()
 
 

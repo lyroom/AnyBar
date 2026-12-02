@@ -18,19 +18,27 @@ from ..form_helpers import SettingsFormContext, set_edit_text
 from .base import BaseSettingsPage
 
 THEME_MODE_KEYS = ("auto", "light", "dark")
+THEME_PRESET_KEYS = tokens.VALID_THEME_PRESETS
 
 
 class AppearancePage(BaseSettingsPage):
-    """全局深浅主题、Windows 开机自启与悬浮窗卡片拖拽排序/显隐配置页。"""
+    """全局深浅主题、视觉材质预设、Windows 开机自启与悬浮窗卡片拖拽排序/显隐配置页。"""
 
     page_id = "appearance"
     title = "界面与浮窗"
 
-    def __init__(self, on_theme_mode_selected: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        on_theme_mode_selected: Callable[[str], None],
+        on_theme_preset_selected: Callable[[str], None] | None = None,
+    ) -> None:
         super().__init__()
         self._on_theme_mode_selected = on_theme_mode_selected
+        self._on_theme_preset_selected = on_theme_preset_selected
         self.theme_mode_keys = THEME_MODE_KEYS
+        self.theme_preset_keys = THEME_PRESET_KEYS
         self.theme_mode_seg: ui_parts.SlidingSegmentedControl | None = None
+        self.theme_preset_seg: ui_parts.SlidingSegmentedControl | None = None
         self.autostart_check: ui_parts.ToggleSwitch | None = None
         self.panel_cards_container: ui_parts.AnimatedReorderContainer | None = None
         self.panel_card_items: list[dict[str, Any]] = []
@@ -63,6 +71,20 @@ class AppearancePage(BaseSettingsPage):
             "界面主题",
             [self.theme_mode_seg],
             desc="切换整个软件（常驻条、悬浮窗与设置中心）的深浅色外观",
+        )
+
+        self.theme_preset_seg = ui_parts.SlidingSegmentedControl(
+            [tokens.THEME_PRESET_LABELS[k] for k in THEME_PRESET_KEYS],
+            ctx.dark,
+            font=ctx.dialog.font(),
+            scale=ctx.scale,
+            height_log=32.0,
+            min_width_log=276.0,
+        )
+        g_global.add_setting_row(
+            "视觉材质预设",
+            [self.theme_preset_seg],
+            desc="Apple Sequoia / Hallmark Ribbon / Dusk / Console 四套深浅独立调校色板",
         )
 
         self.autostart_check = ui_parts.ToggleSwitch("随 Windows 登录自动启动", ctx.dark, ctx.scale)
@@ -410,10 +432,17 @@ class AppearancePage(BaseSettingsPage):
             tm_idx = THEME_MODE_KEYS.index(mode) if mode in THEME_MODE_KEYS else 0
             self.theme_mode_seg.setCurrentIndex(tm_idx, notify=False)
 
+    def sync_theme_preset_selection(self, preset: str) -> None:
+        if self.theme_preset_seg is not None:
+            tp_idx = THEME_PRESET_KEYS.index(preset) if preset in THEME_PRESET_KEYS else 0
+            self.theme_preset_seg.setCurrentIndex(tp_idx, notify=False)
+
     def load(self, cfg: dict[str, Any]) -> None:
         style = cfg.get("style") or {}
         cur_tm = str(style.get("themeMode", "auto") or "auto")
         self.sync_theme_mode_selection(cur_tm)
+        cur_tp = str(style.get("themePreset", "apple") or "apple")
+        self.sync_theme_preset_selection(cur_tp)
 
         if self.autostart_check is not None:
             self.autostart_check.setChecked(autostart.is_enabled())
@@ -442,6 +471,10 @@ class AppearancePage(BaseSettingsPage):
             tm_idx = self.theme_mode_seg.currentIndex()
             if 0 <= tm_idx < len(THEME_MODE_KEYS):
                 style["themeMode"] = THEME_MODE_KEYS[tm_idx]
+        if self.theme_preset_seg is not None:
+            tp_idx = self.theme_preset_seg.currentIndex()
+            if 0 <= tp_idx < len(THEME_PRESET_KEYS):
+                style["themePreset"] = THEME_PRESET_KEYS[tp_idx]
         cfg["panelCards"] = copy.deepcopy(self.panel_card_items)
         raw_links = []
         for idx, e in enumerate(self.ai_link_rows):
@@ -463,10 +496,16 @@ class AppearancePage(BaseSettingsPage):
     def connect_preview(self) -> None:
         if self.theme_mode_seg is not None:
             self.theme_mode_seg.currentChanged.connect(self._handle_seg_changed)
+        if self.theme_preset_seg is not None:
+            self.theme_preset_seg.currentChanged.connect(self._handle_preset_seg_changed)
 
     def _handle_seg_changed(self, idx: int) -> None:
         if 0 <= idx < len(THEME_MODE_KEYS):
             self._on_theme_mode_selected(THEME_MODE_KEYS[idx])
+
+    def _handle_preset_seg_changed(self, idx: int) -> None:
+        if self._on_theme_preset_selected is not None and 0 <= idx < len(THEME_PRESET_KEYS):
+            self._on_theme_preset_selected(THEME_PRESET_KEYS[idx])
 
     def apply_side_effects(self) -> None:
         if self.autostart_check is None:

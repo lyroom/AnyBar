@@ -39,7 +39,7 @@ QLineEdit#quickTodoInput:hover {
 
 QLineEdit#quickTodoInput:focus {
     background-color: {{surface}};
-    border: 1.5px solid {{accent}};
+    border: 1px solid {{accent}};
 }
 
 /* 克制操作链接按钮（展开日程 / 折叠已完成 / 清空已完成 / 打开终端） */

@@ -18,6 +18,7 @@ from . import qss_engine, tokens
 
 _PERSONALIZE = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 VALID_THEME_MODES = ("auto", "light", "dark")
+VALID_THEME_PRESETS = tokens.VALID_THEME_PRESETS
 _THEME_MODE = "auto"
 
 
@@ -69,10 +70,29 @@ def get_theme_mode() -> str:
     return _THEME_MODE
 
 
+def set_theme_preset(preset: str | None) -> str:
+    """设置全局视觉材质预设：'apple' / 'ribbon' / 'dusk' / 'console'。"""
+    return tokens.set_active_preset(preset)
+
+
+def get_theme_preset() -> str:
+    """获取当前生效的视觉材质预设。"""
+    return tokens.get_active_preset()
+
+
+def apply_theme_preset_from_cfg(cfg: dict | None) -> str:
+    """从配置字典同步全局视觉材质预设。"""
+    style = (cfg or {}).get("style") if isinstance(cfg, dict) else None
+    preset = style.get("themePreset", "apple") if isinstance(style, dict) else "apple"
+    return set_theme_preset(preset)
+
+
 def apply_theme_mode_from_cfg(cfg: dict | None) -> str:
-    """从配置字典同步全局主题模式。"""
+    """从配置字典同步全局主题模式与视觉材质预设。"""
     style = (cfg or {}).get("style") if isinstance(cfg, dict) else None
     mode = style.get("themeMode", "auto") if isinstance(style, dict) else "auto"
+    if isinstance(style, dict) and "themePreset" in style:
+        set_theme_preset(style.get("themePreset", "apple"))
     return set_theme_mode(mode)
 
 
@@ -116,16 +136,17 @@ CHECK_ACCENT = tokens.LIGHT_TOKENS.accent
 CHECK_ACCENT_HOVER = tokens.LIGHT_TOKENS.accent_hover
 
 
-def check_icon_path(size: int = 16) -> str:
+def check_icon_path(size: int = 16, fg_color: str = "#FFFFFF") -> str:
     size = max(12, int(round(size)))
-    path = os.path.join(tempfile.gettempdir(), "anybar", f"check_v5_sf_{size}.png")
+    hex_tag = str(fg_color or "#FFFFFF").strip().lstrip("#").lower() or "ffffff"
+    path = os.path.join(tempfile.gettempdir(), "anybar", f"check_v5_sf_{size}_{hex_tag}.png")
     if os.path.exists(path):
         return path
     pm = QPixmap(size, size)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    pen = QPen(QColor("#FFFFFF"), max(1.8, size * 0.125))
+    pen = QPen(QColor(fg_color), max(1.8, size * 0.125))
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
@@ -270,13 +291,14 @@ def bento_palette(dark: bool) -> dict:
 
 # ── 下拉箭头图元缓存 ────────────────────────────────────────────────────────
 
-_combo_arrow_cache: dict[tuple[bool, float], tuple[str, int, int]] = {}
+_combo_arrow_cache: dict[tuple[str, bool, float], tuple[str, int, int]] = {}
 
 
 def combo_arrow_url(dark: bool, scale: float | None = None) -> tuple[str, int, int]:
     if scale is None:
         scale = screen_scale()
-    key = (bool(dark), round(float(scale), 3))
+    preset = tokens.get_active_preset()
+    key = (preset, bool(dark), round(float(scale), 3))
     if key in _combo_arrow_cache:
         return _combo_arrow_cache[key]
     t = tokens.get_tokens(dark)
@@ -300,7 +322,7 @@ def combo_arrow_url(dark: bool, scale: float | None = None) -> tuple[str, int, i
     url = ""
     try:
         os.makedirs(d, exist_ok=True)
-        tag = f"v5_sf_{'dark' if dark else 'light'}_{w}x{h}"
+        tag = f"v5_sf_{preset}_{'dark' if dark else 'light'}_{w}x{h}"
         path = os.path.join(d, f"combo_arrow_{tag}.png")
         if pm.save(path, "PNG"):
             url = path.replace("\\", "/")
@@ -326,7 +348,7 @@ def check_indicator_qss(ind_size: int = 16, dark: bool = False,
                         bg: str | None = None) -> str:
     t = tokens.get_tokens(dark)
     ind = max(16, int(round(ind_size)))
-    img = check_icon_path(int(round(ind * 0.92))).replace("\\", "/")
+    img = check_icon_path(int(round(ind * 0.92)), fg_color=t.text_on_accent).replace("\\", "/")
     border_c = border or t.border_strong
     bg_c = bg or t.surface_sunken
     hover_c = hover or t.accent
@@ -392,8 +414,9 @@ def hover_panel_qss(dark: bool, scale: float = 1.0) -> str:
 
 def settings_qss(dark: bool, cb_ind_size: int = 18, scale: float = 1.0) -> str:
     """设置中心与向导弹窗共用的统一 Apple HIG × Hallmark 样式表（由 common + settings + buttons_inputs 模板编译）。"""
+    t = tokens.get_tokens(dark)
     ind = max(16, int(round(cb_ind_size)))
-    img = check_icon_path(int(round(ind * 0.92))).replace("\\", "/")
+    img = check_icon_path(int(round(ind * 0.92)), fg_color=t.text_on_accent).replace("\\", "/")
     corner = max(5, int(round(ind * 0.34)))
     return qss_engine.compile_bundle(
         ("common", "settings", "buttons_inputs"),
@@ -527,6 +550,6 @@ def input_qss(dark: bool, scale: float = 1.0, radius: float = 8.0) -> str:
         " }"
         "QLineEdit:focus {"
         f" background-color: {t.surface};"
-        f" border: 1.5px solid {t.accent};"
+        f" border: 1px solid {t.accent};"
         " }"
     )
