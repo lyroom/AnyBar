@@ -112,6 +112,22 @@ QPushButton#ghostBtn:pressed {
     background-color: {{surface_press}};
 }
 
+QPushButton#iconToolBtn {
+    background-color: {{surface_sunken}};
+    border: 1px solid {{border}};
+    border-radius: {{radius_control}}px;
+    padding: 0px;
+}
+
+QPushButton#iconToolBtn:hover {
+    background-color: {{surface_hover}};
+    border-color: {{accent}};
+}
+
+QPushButton#iconToolBtn:pressed {
+    background-color: {{surface_press}};
+}
+
 QPushButton#addRowBtn {
     background-color: transparent;
     border: 1px dashed {{border_strong}};

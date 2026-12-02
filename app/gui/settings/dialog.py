@@ -55,7 +55,13 @@ class SettingsDialog(QDialog):
 
     _last_dialog_size: tuple[int, int] | None = None
 
-    def __init__(self, parent, cfg: dict[str, Any], preview_callback=None):
+    def __init__(
+        self,
+        parent,
+        cfg: dict[str, Any],
+        preview_callback=None,
+        initial_tab: int = 0,
+    ):
         super().__init__(parent)
         self.setWindowTitle("AnyBar · 设置中心")
         self.setWindowIcon(ui_parts.app_window_icon())
@@ -113,6 +119,9 @@ class SettingsDialog(QDialog):
         self._build_ui()
         self._load()
         self._connect_preview()
+        if 0 <= int(initial_tab) < len(self._pages):
+            self._seg.setCurrentIndex(int(initial_tab), notify=False)
+            self._stack.setCurrentIndex(int(initial_tab))
 
         self._screen_hooked = False
         self._placed = False
@@ -411,7 +420,7 @@ class SettingsDialog(QDialog):
 
         style = self._cfg.setdefault("style", {})
         live_bar_view = (self._live_cfg.get("style") or {}).get("barView")
-        if live_bar_view in ("schedule", "quota", "tiles"):
+        if live_bar_view in config_mod.BAR_VIEW_IDS or live_bar_view == "tiles":
             style["barView"] = live_bar_view
             if isinstance(self._snapshot.get("style"), dict):
                 self._snapshot["style"]["barView"] = live_bar_view
@@ -552,6 +561,22 @@ class SettingsDialog(QDialog):
     @property
     def _color_buttons(self):
         return self._bar_style_page.color_buttons
+
+    @property
+    def _auto_rotate_check(self):
+        return self._bar_style_page.auto_rotate_check
+
+    @property
+    def _auto_rotate_sec_spin(self):
+        return self._bar_style_page.auto_rotate_sec_spin
+
+    @property
+    def _auto_rotate_hover_check(self):
+        return self._bar_style_page.auto_rotate_hover_check
+
+    @property
+    def _auto_rotate_views(self):
+        return self._bar_style_page.rotate_view_items
 
     @property
     def _theme_mode_seg(self):

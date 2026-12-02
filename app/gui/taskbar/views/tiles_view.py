@@ -9,9 +9,9 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QLinearGradient, QPainter, QPen, QRadialGradient
 
-from app.styles import theme, tokens
+from app.styles import icons, theme, tokens
 
-from . import BarViewStrategy, VIEW_QUOTA, VIEW_SYSTEM
+from . import BarViewStrategy, VIEW_BATTERY, VIEW_QUOTA, VIEW_SYSTEM
 from .shared_painters import telemetry_fonts
 
 if TYPE_CHECKING:
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 def tile_display_value(q: dict, is_sys: bool) -> str:
     """提炼线型遥测视图右侧最简洁的单值展示（消除双重百分比冗余）。"""
-    if is_sys:
+    if is_sys or q.get("source") == "battery":
         return str(q.get("center_text") or f"{int(round(float(q.get('frac', 0.0)) * 100))}%")
     center = str(q.get("center_text") or "").strip()
     sub = str(q.get("sub_text") or "").strip()
@@ -31,8 +31,8 @@ def tile_display_value(q: dict, is_sys: bool) -> str:
     return sub or center or "—"
 
 
-def compute_tiles_layout(bar: BarWidget, w: int, h: float, is_sys: bool | None = None):
-    """现代线型遥测列布局测算：状态微点 + 完整名称 + 右对齐数值 + 下方极细进度条。"""
+def compute_tiles_layout(bar: BarWidget, w: int, h: float, is_sys: bool | None = None, is_battery: bool | None = None):
+    """现代线型遥测列布局测算：状态微点/设备矢量图标 + 完整名称 + 右对齐数值 + 下方极细进度条。"""
     quotas = bar.current_tiles()
     n = len(quotas)
     if not n:
@@ -40,13 +40,15 @@ def compute_tiles_layout(bar: BarWidget, w: int, h: float, is_sys: bool | None =
     s = bar._scale
     if is_sys is None:
         is_sys = bar.is_system_view()
+    if is_battery is None:
+        is_battery = bar.is_battery_view()
     f_name, f_val = telemetry_fonts(bar._cfg["style"], s, h)
     fm_name = QFontMetrics(f_name)
     fm_val = QFontMetrics(f_val)
 
     outer_pad = 12.0 * s
     item_gap = 16.0 * s
-    dot_slot = (9.5 * s) if not is_sys else 0.0
+    dot_slot = (15.0 * s) if is_battery else ((9.5 * s) if not is_sys else 0.0)
     val_gap = 7.5 * s
     min_col = (64.0 if is_sys else 72.0) * s
     max_col = (102.0 if is_sys else 138.0) * s
@@ -98,29 +100,36 @@ def compute_tiles_layout(bar: BarWidget, w: int, h: float, is_sys: bool | None =
 
 
 class TilesViewStrategy(BarViewStrategy):
-    """可复用的线型遥测指标视图策略（同时支撑系统硬件视图与算力套餐视图）。"""
+    """可复用的线型遥测指标视图策略（同时支撑系统硬件、无线设备电量与算力套餐视图）。"""
 
-    def __init__(self, view_id: str, label: str, is_system: bool) -> None:
+    def __init__(self, view_id: str, label: str, is_system: bool, mode: str | None = None) -> None:
         self.view_id = view_id
         self.label = label
         self._is_system = bool(is_system)
+        self._mode = mode or ("system" if is_system else "quota")
 
     def is_available(self, bar: BarWidget) -> bool:
-        if self._is_system:
+        if self._mode == "system":
             src_cfg = bar._cfg.get("sources") or {}
             return bool(src_cfg.get("system", {}).get("enabled", True) and bar._source_tiles.get("system"))
+        if self._mode == "battery":
+            src_cfg = bar._cfg.get("sources") or {}
+            return bool(src_cfg.get("battery", {}).get("enabled", True) and bar._source_tiles.get("battery"))
         return bool(bar._valid_quotas())
 
     def desired_width(self, bar: BarWidget, h: float, dpr: float) -> int:
-        _, total = compute_tiles_layout(bar, 0, h, is_sys=self._is_system)
+        _, total = compute_tiles_layout(
+            bar, 0, h, is_sys=(self._mode == "system"), is_battery=(self._mode == "battery")
+        )
         cfg_w = int(bar._cfg["style"].get("width", 330))
         max_w = int(max(cfg_w, 580) * dpr)
         return max(int(96 * dpr), min(int(math.ceil(total)), max_w))
 
     def paint(self, bar: BarWidget, painter: QPainter, r: QRect) -> None:
         h = float(r.height())
-        is_sys = self._is_system
-        cells, _total = compute_tiles_layout(bar, r.width(), h, is_sys=is_sys)
+        is_sys = self._mode == "system"
+        is_batt = self._mode == "battery"
+        cells, _total = compute_tiles_layout(bar, r.width(), h, is_sys=is_sys, is_battery=is_batt)
         if not cells:
             return
         dark = theme.is_system_dark()
@@ -155,9 +164,14 @@ class TilesViewStrategy(BarViewStrategy):
 
             raw_val = q["ratio"] if q.get("ratio") is not None else q.get("frac", 0.0)
             raw_ratio = float(raw_val)
-            ring_key = f"{'sys' if is_sys else 'quota'}:{q.get('id') or q.get('name') or idx}"
+            ring_key = f"{self._mode}:{q.get('id') or q.get('name') or idx}"
             ratio = bar._display_ring_ratio(ring_key, raw_ratio)
-            is_urgent = (not is_sys) and (raw_ratio <= 0.20)
+            is_charging = bool(q.get("charging", False)) if is_batt else False
+            is_urgent = (
+                bool(q.get("low_battery", False))
+                if is_batt
+                else ((not is_sys) and (raw_ratio <= 0.20))
+            )
 
             if is_sys:
                 bar_c = QColor(tokens.load_tier_color(raw_ratio, dark))
@@ -167,6 +181,19 @@ class TilesViewStrategy(BarViewStrategy):
                     val_c = QColor(t.warn)
                 else:
                     val_c = QColor(t.text_secondary)
+            elif is_batt:
+                if is_charging:
+                    bar_c = QColor(t.ok_solid)
+                    val_c = QColor(t.ok)
+                elif is_urgent:
+                    bar_c = QColor(t.danger_solid)
+                    val_c = QColor(t.danger)
+                elif raw_ratio <= 0.50:
+                    bar_c = QColor(t.warn_solid)
+                    val_c = QColor(t.warn)
+                else:
+                    bar_c = QColor(t.ok_solid)
+                    val_c = QColor(t.text_secondary)
             else:
                 bar_hex, val_hex = tokens.quota_tier_colors(raw_ratio, dark)
                 bar_c = QColor(bar_hex)
@@ -174,35 +201,53 @@ class TilesViewStrategy(BarViewStrategy):
 
             name_x = x
             if dot_slot > 0.0:
-                dot_cy = top_y + text_h / 2.0 + 0.4
-                dot_cx = x + dot_r + 0.4
-                painter.setPen(Qt.PenStyle.NoPen)
-                if is_urgent:
-                    pulse = 0.5 + 0.5 * math.sin(now_mono * 3.4)
-                    hr = dot_r + (2.0 + 1.8 * pulse) * s
-                    halo = QRadialGradient(dot_cx, dot_cy, hr)
-                    halo.setColorAt(0.0, QColor(bar_c.red(), bar_c.green(), bar_c.blue(), int(115 + 80 * pulse)))
-                    halo.setColorAt(1.0, QColor(bar_c.red(), bar_c.green(), bar_c.blue(), 0))
-                    painter.setBrush(halo)
-                    painter.drawEllipse(QPointF(dot_cx, dot_cy), hr, hr)
-                elif dark or bar._hover_progress > 0.05:
-                    hr = dot_r + 1.8 * s
-                    halo = QRadialGradient(dot_cx, dot_cy, hr)
-                    halo.setColorAt(
-                        0.0,
-                        QColor(bar_c.red(), bar_c.green(), bar_c.blue(), 68 if dark else int(65 * bar._hover_progress)),
-                    )
-                    halo.setColorAt(1.0, QColor(bar_c.red(), bar_c.green(), bar_c.blue(), 0))
-                    painter.setBrush(halo)
-                    painter.drawEllipse(QPointF(dot_cx, dot_cy), hr, hr)
+                if is_batt:
+                    ic_side = max(10.5, 11.5 * s)
+                    ic_y = top_y + (text_h - ic_side) / 2.0
+                    if is_urgent:
+                        pulse = 0.5 + 0.5 * math.sin(now_mono * 3.4)
+                        hr = ic_side * (0.58 + 0.22 * pulse)
+                        ic_cx = x + ic_side / 2.0
+                        ic_cy = ic_y + ic_side / 2.0
+                        painter.setPen(Qt.PenStyle.NoPen)
+                        halo = QRadialGradient(ic_cx, ic_cy, hr)
+                        halo.setColorAt(0.0, QColor(bar_c.red(), bar_c.green(), bar_c.blue(), int(95 + 75 * pulse)))
+                        halo.setColorAt(1.0, QColor(bar_c.red(), bar_c.green(), bar_c.blue(), 0))
+                        painter.setBrush(halo)
+                        painter.drawEllipse(QPointF(ic_cx, ic_cy), hr, hr)
+                    ic_name = str(q.get("icon_name") or "bluetooth")
+                    icons.paint_icon(painter, QRectF(x, ic_y, ic_side, ic_side), ic_name, bar_c, pen_w=1.6)
+                    name_x = x + dot_slot
+                else:
+                    dot_cy = top_y + text_h / 2.0 + 0.4
+                    dot_cx = x + dot_r + 0.4
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    if is_urgent:
+                        pulse = 0.5 + 0.5 * math.sin(now_mono * 3.4)
+                        hr = dot_r + (2.0 + 1.8 * pulse) * s
+                        halo = QRadialGradient(dot_cx, dot_cy, hr)
+                        halo.setColorAt(0.0, QColor(bar_c.red(), bar_c.green(), bar_c.blue(), int(115 + 80 * pulse)))
+                        halo.setColorAt(1.0, QColor(bar_c.red(), bar_c.green(), bar_c.blue(), 0))
+                        painter.setBrush(halo)
+                        painter.drawEllipse(QPointF(dot_cx, dot_cy), hr, hr)
+                    elif dark or bar._hover_progress > 0.05:
+                        hr = dot_r + 1.8 * s
+                        halo = QRadialGradient(dot_cx, dot_cy, hr)
+                        halo.setColorAt(
+                            0.0,
+                            QColor(bar_c.red(), bar_c.green(), bar_c.blue(), 68 if dark else int(65 * bar._hover_progress)),
+                        )
+                        halo.setColorAt(1.0, QColor(bar_c.red(), bar_c.green(), bar_c.blue(), 0))
+                        painter.setBrush(halo)
+                        painter.drawEllipse(QPointF(dot_cx, dot_cy), hr, hr)
 
-                bead = QRadialGradient(dot_cx - dot_r * 0.30, dot_cy - dot_r * 0.30, dot_r * 1.45)
-                bead.setColorAt(0.0, bar_c.lighter(152))
-                bead.setColorAt(0.48, bar_c)
-                bead.setColorAt(1.0, bar_c.darker(118))
-                painter.setBrush(bead)
-                painter.drawEllipse(QPointF(dot_cx, dot_cy), dot_r, dot_r)
-                name_x = x + dot_slot
+                    bead = QRadialGradient(dot_cx - dot_r * 0.30, dot_cy - dot_r * 0.30, dot_r * 1.45)
+                    bead.setColorAt(0.0, bar_c.lighter(152))
+                    bead.setColorAt(0.48, bar_c)
+                    bead.setColorAt(1.0, bar_c.darker(118))
+                    painter.setBrush(bead)
+                    painter.drawEllipse(QPointF(dot_cx, dot_cy), dot_r, dot_r)
+                    name_x = x + dot_slot
 
             avail_name_w = max(14.0, cw - (name_x - x) - val_w - 5.0 * s)
             painter.setFont(f_name)

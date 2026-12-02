@@ -14,7 +14,9 @@ from PySide6.QtWidgets import QVBoxLayout
 from app.core import config as config_mod
 
 from .cards import (
+    AiLinksPanelCard,
     BasePanelCard,
+    BatteryPanelCard,
     DevPanelCard,
     MusicPanelCard,
     PanelCardContext,
@@ -74,6 +76,9 @@ class PanelCardRegistry:
             widget = card.build(ctx)
             if widget is not None:
                 layout.addWidget(widget)
+                parent_w = layout.parentWidget()
+                if parent_w is not None and parent_w.isVisible():
+                    widget.show()
                 rendered_keys.add(cid)
                 self._active_ids.append(cid)
                 rendered_count += 1
@@ -81,7 +86,7 @@ class PanelCardRegistry:
 
     def is_source_card_shown(self, source_id: str, cfg: dict[str, Any]) -> bool:
         """检查指定数据源对应的面板卡片在当前配置中是否启用且应显示。"""
-        if source_id not in ("system", "weather", "dev"):
+        if source_id not in ("system", "battery", "weather", "dev"):
             return False
         src_cfg = cfg.get("sources") or {}
         if not src_cfg.get(source_id, {}).get("enabled", True):
@@ -119,13 +124,15 @@ class PanelCardRegistry:
 
 
 def build_default_card_registry() -> PanelCardRegistry:
-    """装配全部 7 张官方悬浮窗卡片到注册表。"""
+    """装配全部 9 张官方悬浮窗卡片到注册表。"""
     reg = PanelCardRegistry()
     reg.register(SchedulePanelCard())
     reg.register(TodoPanelCard())
     reg.register(SystemPanelCard())
+    reg.register(BatteryPanelCard())
     reg.register(WeatherPanelCard())
     reg.register(QuotaPanelCard())
     reg.register(DevPanelCard())
+    reg.register(AiLinksPanelCard())
     reg.register(MusicPanelCard())
     return reg

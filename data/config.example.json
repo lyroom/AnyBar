@@ -94,7 +94,19 @@
     "iconSlot": "auto",
     "displayMode": "full",
     "capsuleLeft": "weather",
-    "capsuleRight": "cpu"
+    "capsuleRight": "cpu",
+    "showAiDockOnBar": true,
+    "autoRotate": false,
+    "autoRotateSec": 10,
+    "autoRotatePauseOnHover": true,
+    "autoRotateViews": [
+      { "id": "schedule", "enabled": true },
+      { "id": "system", "enabled": true },
+      { "id": "battery", "enabled": true },
+      { "id": "weather", "enabled": true },
+      { "id": "quota", "enabled": true },
+      { "id": "ai", "enabled": false }
+    ]
   },
   "sources": {
     "quota": {
@@ -104,6 +116,12 @@
     "system": {
       "enabled": true,
       "intervalSec": 2
+    },
+    "battery": {
+      "enabled": true,
+      "intervalSec": 30,
+      "lowBatteryThreshold": 20,
+      "ignoreKeywords": ""
     },
     "weather": {
       "enabled": true,
@@ -136,6 +154,12 @@
       "enabled": true
     },
     {
+      "id": "battery",
+      "name": "无线设备电量",
+      "desc": "蓝牙键鼠、耳机、罗技与手柄实时电量及充电状态",
+      "enabled": true
+    },
+    {
       "id": "quotas",
       "name": "算力与额度",
       "desc": "AI 模型套餐剩余额度、用量百分比与周期刷新",
@@ -151,6 +175,62 @@
       "id": "dev",
       "name": "Git 仓库状态",
       "desc": "当前分支、工作区未提交改动数与一键唤起系统终端",
+      "enabled": true
+    },
+    {
+      "id": "ai_links",
+      "name": "AI 快捷入口",
+      "desc": "一键直达 Google AI Studio、Gemini、DeepSeek 等常用 AI 网页",
+      "enabled": true
+    }
+  ],
+  "aiLinks": [
+    {
+      "id": "aistudio",
+      "name": "AI Studio",
+      "url": "https://aistudio.google.com/",
+      "icon": "ai_studio",
+      "color": "#4285F4",
+      "enabled": true
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini",
+      "url": "https://gemini.google.com/",
+      "icon": "ai_gemini",
+      "color": "#8B5CF6",
+      "enabled": true
+    },
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "url": "https://chat.deepseek.com/",
+      "icon": "ai_deepseek",
+      "color": "#4D6BFE",
+      "enabled": true
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi",
+      "url": "https://www.kimi.com/",
+      "icon": "ai_kimi",
+      "color": "#06B6D4",
+      "enabled": true
+    },
+    {
+      "id": "doubao",
+      "name": "豆包",
+      "url": "https://www.doubao.com/chat/",
+      "icon": "ai_doubao",
+      "color": "#3B82F6",
+      "enabled": true
+    },
+    {
+      "id": "qianwen",
+      "name": "通义千问",
+      "url": "https://tongyi.aliyun.com/qianwen/",
+      "icon": "ai_qianwen",
+      "color": "#6366F1",
       "enabled": true
     }
   ]

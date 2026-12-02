@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Callable
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 
-from app.styles import theme, tokens
+from app.styles import icons, theme, tokens
 from app.styles.weather_glyph import kind_from_emoji, paint_weather_glyph
 
 from .shared_painters import paint_liquid_glass_island, preferred_families
@@ -158,6 +158,54 @@ def _paint_slot_dev(ctx: _SlotContext) -> None:
     )
 
 
+def _paint_slot_battery(ctx: _SlotContext) -> None:
+    t = tokens.get_tokens(ctx.dark)
+    batt_tiles = ctx.bar._source_tiles.get("battery") or []
+    ic_side = max(12.0, ctx.h * 0.44)
+    if not batt_tiles:
+        txt = "--"
+        ic_color = QColor(t.text_muted)
+        txt_color = QColor(t.text_muted)
+        ic_name = "battery"
+    else:
+        tb = batt_tiles[0]
+        pct = int(tb.get("percent", round(float(tb.get("ratio", 0.0)) * 100)))
+        charging = bool(tb.get("charging", False))
+        low_batt = bool(tb.get("low_battery", False))
+        txt = str(tb.get("center_text") or (f"⚡{pct}%" if charging else f"{pct}%"))
+        ic_name = str(tb.get("icon_name") or "battery")
+        if charging:
+            ic_color = QColor(t.ok_solid)
+            txt_color = QColor(t.ok)
+        elif low_batt:
+            ic_color = QColor(t.danger_solid)
+            txt_color = QColor(t.danger)
+        elif pct <= 50:
+            ic_color = QColor(t.warn_solid)
+            txt_color = ctx.primary
+        else:
+            ic_color = QColor(t.ok_solid)
+            txt_color = ctx.primary
+
+    txt_w = ctx.fm.horizontalAdvance(txt)
+    total_w = ic_side + ctx.gap + txt_w
+    lx = ctx.x_start + max(2.0, (ctx.slot_w - total_w) / 2.0)
+    icons.paint_icon(
+        ctx.painter,
+        QRectF(lx, (ctx.h - ic_side) / 2.0, ic_side, ic_side),
+        ic_name,
+        ic_color,
+        pen_w=1.6,
+    )
+    ctx.painter.setFont(ctx.font)
+    ctx.painter.setPen(txt_color)
+    ctx.painter.drawText(
+        QRectF(lx + ic_side + ctx.gap, 0, txt_w + 4, ctx.h),
+        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        txt,
+    )
+
+
 def _paint_slot_cpu(ctx: _SlotContext) -> None:
     t = tokens.get_tokens(ctx.dark)
     sys_tiles = ctx.bar._source_tiles.get("system") or []
@@ -171,6 +219,7 @@ def _paint_slot_cpu(ctx: _SlotContext) -> None:
 CAPSULE_SLOT_PAINTERS: dict[str, Callable[[_SlotContext], None]] = {
     "weather": _paint_slot_weather,
     "ram": _paint_slot_ram,
+    "battery": _paint_slot_battery,
     "quota": _paint_slot_quota,
     "net": _paint_slot_net,
     "dev": _paint_slot_dev,

@@ -59,8 +59,8 @@ def main():
     cfg = config_mod.load_config()
     win = TaskbarWindow(cfg)
 
-    def open_settings():
-        dlg = SettingsDialog(None, cfg, preview_callback=win.apply_config)
+    def open_settings(initial_tab: int = 0):
+        dlg = SettingsDialog(None, cfg, preview_callback=win.apply_config, initial_tab=initial_tab)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             cfg.clear()
             cfg.update(dlg.get_config())
@@ -73,7 +73,8 @@ def main():
     def quit_app():
         app.quit()
 
-    win._bar.request_settings.connect(open_settings)
+    win._bar.request_settings.connect(lambda: open_settings(0))
+    win._bar.request_settings_page.connect(open_settings)
     win._bar.request_edit_todos.connect(lambda: win._open_edit_todos())
     win._bar.request_quit.connect(quit_app)
     # app.quit() 不走 closeEvent，退出循环后立刻拆嵌入，防 external WM_DESTROY

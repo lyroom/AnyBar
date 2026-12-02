@@ -318,6 +318,147 @@ def _ic_theme(p: QPainter):
     p.restore()
 
 
+def _ic_ai_hub(p: QPainter):
+    """AI 快捷入口聚合图标：主星芒 + 伴星。"""
+    star = QPainterPath()
+    star.moveTo(7.0, 2.2)
+    star.quadTo(7.4, 7.6, 12.6, 8.0)
+    star.quadTo(7.4, 8.4, 7.0, 13.8)
+    star.quadTo(6.6, 8.4, 1.4, 8.0)
+    star.quadTo(6.6, 7.6, 7.0, 2.2)
+    p.drawPath(star)
+    p.drawLine(QPointF(12.6, 2.2), QPointF(12.6, 4.8))
+    p.drawLine(QPointF(11.3, 3.5), QPointF(13.9, 3.5))
+
+
+def _ic_ai_studio(p: QPainter):
+    """Google AI Studio：圆角工作台 + 居中星芒。"""
+    p.drawRoundedRect(QRectF(2.2, 2.6, 11.6, 10.8), 2.6, 2.6)
+    star = QPainterPath()
+    star.moveTo(8.0, 4.6)
+    star.quadTo(8.2, 7.8, 11.4, 8.0)
+    star.quadTo(8.2, 8.2, 8.0, 11.4)
+    star.quadTo(7.8, 8.2, 4.6, 8.0)
+    star.quadTo(7.8, 7.8, 8.0, 4.6)
+    p.drawPath(star)
+
+
+def _ic_ai_gemini(p: QPainter):
+    """Gemini：双子四芒星。"""
+    star = QPainterPath()
+    star.moveTo(8.0, 1.8)
+    star.quadTo(8.4, 7.6, 14.2, 8.0)
+    star.quadTo(8.4, 8.4, 8.0, 14.2)
+    star.quadTo(7.6, 8.4, 1.8, 8.0)
+    star.quadTo(7.6, 7.6, 8.0, 1.8)
+    p.drawPath(star)
+
+
+def _ic_ai_deepseek(p: QPainter):
+    """DeepSeek：简约跃海蓝鲸轮廓。"""
+    body = QPainterPath()
+    body.moveTo(2.4, 9.8)
+    body.cubicTo(2.6, 5.0, 7.4, 3.6, 10.6, 5.4)
+    body.cubicTo(12.2, 6.3, 12.6, 8.6, 11.2, 10.6)
+    body.cubicTo(9.4, 12.6, 4.8, 12.4, 2.4, 9.8)
+    p.drawPath(body)
+    # 尾鳍与浪花眼点
+    p.drawPolyline([QPointF(11.4, 9.2), QPointF(13.8, 7.6), QPointF(13.2, 10.8)])
+    p.drawEllipse(QPointF(6.2, 7.6), 0.7, 0.7)
+
+
+def _ic_ai_kimi(p: QPainter):
+    """Kimi：月之暗面弯月 + 伴星。"""
+    moon = QPainterPath()
+    moon.moveTo(10.0, 3.0)
+    moon.cubicTo(5.4, 3.4, 2.8, 7.6, 4.6, 11.2)
+    moon.cubicTo(6.2, 13.8, 10.2, 14.0, 12.2, 11.4)
+    moon.cubicTo(9.2, 11.6, 7.2, 9.4, 7.8, 6.2)
+    moon.cubicTo(8.0, 4.8, 9.0, 3.6, 10.0, 3.0)
+    p.drawPath(moon)
+    p.drawLine(QPointF(12.4, 3.2), QPointF(12.4, 6.0))
+    p.drawLine(QPointF(11.0, 4.6), QPointF(13.8, 4.6))
+
+
+def _ic_ai_doubao(p: QPainter):
+    """豆包：圆润气泡头像 + 微笑双眼。"""
+    p.drawRoundedRect(QRectF(2.4, 2.6, 11.2, 9.8), 4.2, 4.2)
+    p.drawLine(QPointF(5.6, 12.4), QPointF(4.0, 14.0))
+    p.drawEllipse(QPointF(6.0, 7.2), 0.75, 0.75)
+    p.drawEllipse(QPointF(10.0, 7.2), 0.75, 0.75)
+    p.drawArc(QRectF(6.2, 7.6, 3.6, 2.6), 200 * 16, 140 * 16)
+
+
+def _ic_ai_qianwen(p: QPainter):
+    """通义千问：交织星轨圆环。"""
+    p.save()
+    p.translate(8.0, 8.0)
+    p.rotate(28)
+    p.drawEllipse(QPointF(0.0, 0.0), 5.6, 2.7)
+    p.rotate(62)
+    p.drawEllipse(QPointF(0.0, 0.0), 5.6, 2.7)
+    p.restore()
+    p.drawEllipse(QPointF(8.0, 8.0), 1.1, 1.1)
+
+
+def _ic_external(p: QPainter):
+    """外链打开图标（自定义 AI 网址通用图标）。"""
+    p.drawPolyline([
+        QPointF(7.2, 3.2), QPointF(3.2, 3.2), QPointF(3.2, 12.8),
+        QPointF(12.8, 12.8), QPointF(12.8, 8.8),
+    ])
+    p.drawLine(QPointF(7.4, 8.6), QPointF(13.0, 3.0))
+    p.drawPolyline([QPointF(9.4, 3.0), QPointF(13.0, 3.0), QPointF(13.0, 6.6)])
+
+
+def _ic_battery(p: QPainter):
+    p.drawRoundedRect(QRectF(1.8, 4.4, 10.8, 7.2), 1.8, 1.8)
+    p.drawLine(QPointF(14.1, 6.5), QPointF(14.1, 9.5))
+    p.drawLine(QPointF(4.4, 6.8), QPointF(4.4, 9.2))
+    p.drawLine(QPointF(7.2, 6.8), QPointF(7.2, 9.2))
+    p.drawLine(QPointF(10.0, 6.8), QPointF(10.0, 9.2))
+
+
+def _ic_bluetooth(p: QPainter):
+    p.drawPolyline([
+        QPointF(4.6, 5.2),
+        QPointF(11.2, 10.6),
+        QPointF(7.8, 13.4),
+        QPointF(7.8, 2.6),
+        QPointF(11.2, 5.4),
+        QPointF(4.6, 10.8),
+    ])
+
+
+def _ic_mouse(p: QPainter):
+    p.drawRoundedRect(QRectF(4.0, 2.2, 8.0, 11.6), 4.0, 4.0)
+    p.drawLine(QPointF(8.0, 2.2), QPointF(8.0, 6.4))
+    p.drawLine(QPointF(8.0, 4.5), QPointF(8.0, 6.6))
+
+
+def _ic_keyboard(p: QPainter):
+    p.drawRoundedRect(QRectF(1.8, 4.0, 12.4, 8.0), 2.0, 2.0)
+    for x in (4.2, 6.7, 9.3, 11.8):
+        p.drawPoint(QPointF(x, 6.6))
+    for x in (4.2, 6.7, 9.3, 11.8):
+        p.drawPoint(QPointF(x, 8.5))
+    p.drawLine(QPointF(5.0, 10.2), QPointF(11.0, 10.2))
+
+
+def _ic_headset(p: QPainter):
+    p.drawArc(QRectF(2.6, 2.6, 10.8, 10.8), 0 * 16, 180 * 16)
+    p.drawRoundedRect(QRectF(2.2, 8.0, 2.6, 4.8), 1.2, 1.2)
+    p.drawRoundedRect(QRectF(11.2, 8.0, 2.6, 4.8), 1.2, 1.2)
+
+
+def _ic_gamepad(p: QPainter):
+    p.drawRoundedRect(QRectF(2.0, 4.4, 12.0, 7.6), 3.4, 3.4)
+    p.drawLine(QPointF(4.2, 8.2), QPointF(6.8, 8.2))
+    p.drawLine(QPointF(5.5, 6.9), QPointF(5.5, 9.5))
+    p.drawPoint(QPointF(10.4, 7.4))
+    p.drawPoint(QPointF(11.8, 8.8))
+
+
 ICON_PAINTERS = {
     "switch": _ic_switch,
     "pause": _ic_pause,
@@ -359,6 +500,20 @@ ICON_PAINTERS = {
     "sun": _ic_sun,
     "moon": _ic_moon,
     "theme": _ic_theme,
+    "ai_hub": _ic_ai_hub,
+    "ai_studio": _ic_ai_studio,
+    "ai_gemini": _ic_ai_gemini,
+    "ai_deepseek": _ic_ai_deepseek,
+    "ai_kimi": _ic_ai_kimi,
+    "ai_doubao": _ic_ai_doubao,
+    "ai_qianwen": _ic_ai_qianwen,
+    "external": _ic_external,
+    "battery": _ic_battery,
+    "bluetooth": _ic_bluetooth,
+    "mouse": _ic_mouse,
+    "keyboard": _ic_keyboard,
+    "headset": _ic_headset,
+    "gamepad": _ic_gamepad,
 }
 
 
@@ -422,6 +577,9 @@ def build_menu_icons(dark: bool, size: int = 16) -> dict[str, QIcon]:
     out = {name: make_qicon(name, color, size=size) for name in ICON_PAINTERS}
     out["capsule"] = make_state_qicon("capsule", "check", color, size=size)
     out["launch"] = make_state_qicon("launch", "check", color, size=size)
+    out["ai_dock"] = make_state_qicon("ai_hub", "check", color, size=size)
+    out["auto_rotate"] = make_state_qicon("rotate", "check", color, size=size)
+    out["pause_hover"] = make_state_qicon("pause", "check", color, size=size)
     return out
 
 

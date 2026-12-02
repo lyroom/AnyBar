@@ -152,29 +152,100 @@ class BarContextMenuBuilder:
             pass
         return menu
 
+    def _make_submenu(
+        self,
+        parent: QMenu,
+        icon,
+        title: str,
+        mf: QFont,
+        dark: bool,
+        scale: float,
+    ) -> QMenu:
+        sub = parent.addMenu(icon, title)
+        sub.setFont(mf)
+        sub.setStyleSheet(theme.menu_qss(dark, scale, compact=True))
+        try:
+            sub.aboutToShow.connect(lambda m=sub: _round_menu_corners(m))
+        except Exception:
+            pass
+        return sub
+
     def _add_view_submenu(self, menu: QMenu, mf: QFont, menu_icons: dict, dark: bool, scale: float) -> None:
         bar = self._bar
         avail_views = bar.available_views()
-        cur_v = bar.current_view()
-        if len(avail_views) <= 1:
+        if not avail_views:
             return
-        view_menu = menu.addMenu(menu_icons["switch"], "常驻视图...")
-        view_menu.setFont(mf)
-        view_menu.setStyleSheet(theme.menu_qss(dark, scale, compact=True))
-        try:
-            view_menu.aboutToShow.connect(lambda m=view_menu: _round_menu_corners(m))
-        except Exception:
-            pass
+        cur_v = bar.current_view()
+        rot_on = bar.auto_rotate_enabled()
+        rot_sec = bar.auto_rotate_interval_sec()
+        menu_title = f"常驻视图 (自动 {rot_sec}s)..." if rot_on else "常驻视图..."
+
+        view_menu = self._make_submenu(menu, menu_icons["switch"], menu_title, mf, dark, scale)
         for v_key in avail_views:
             v_title = VIEW_LABELS.get(v_key, v_key)
             is_cur = v_key == cur_v
             act_v = QAction(menu_icons["check"] if is_cur else menu_icons["empty"], v_title, view_menu)
             act_v.triggered.connect(lambda _c=False, vk=v_key: bar.toggle_view(target_view=vk))
             view_menu.addAction(act_v)
+
         view_menu.addSeparator()
         act_next = QAction(menu_icons["rotate"], "轮转下一个视图 (可双击常驻条)", view_menu)
+        act_next.setEnabled(len(avail_views) > 1)
         act_next.triggered.connect(lambda: bar.toggle_view())
         view_menu.addAction(act_next)
+
+        view_menu.addSeparator()
+        act_auto = QAction(menu_icons["auto_rotate"], f"自动切换视图 (每 {rot_sec} 秒)", view_menu)
+        act_auto.setCheckable(True)
+        act_auto.setChecked(rot_on)
+        act_auto.triggered.connect(lambda checked: bar.set_auto_rotate_enabled(bool(checked)))
+        view_menu.addAction(act_auto)
+
+        interval_menu = self._make_submenu(
+            view_menu, menu_icons["schedule"], f"切换间隔 ({rot_sec} 秒)...", mf, dark, scale
+        )
+        presets = config_mod.AUTO_ROTATE_PRESETS
+        if rot_sec not in presets:
+            act_custom = QAction(menu_icons["check"], f"当前自定义 ({rot_sec} 秒)", interval_menu)
+            act_custom.setEnabled(False)
+            interval_menu.addAction(act_custom)
+            interval_menu.addSeparator()
+        for sec in presets:
+            act_sec = QAction(
+                menu_icons["check"] if rot_sec == sec else menu_icons["empty"],
+                f"{sec} 秒",
+                interval_menu,
+            )
+            act_sec.triggered.connect(lambda _c=False, s=sec: bar.set_auto_rotate_interval(s))
+            interval_menu.addAction(act_sec)
+
+        views_menu = self._make_submenu(
+            view_menu, menu_icons["layers"], "参与自动切换视图...", mf, dark, scale
+        )
+        avail_set = set(avail_views)
+        for item in bar.auto_rotate_views_config():
+            vid = item["id"]
+            is_on = bool(item.get("enabled", True))
+            v_title = VIEW_LABELS.get(vid, vid)
+            label = v_title if vid in avail_set else f"{v_title} (暂无数据)"
+            act_item = QAction(menu_icons["check"] if is_on else menu_icons["empty"], label, views_menu)
+            act_item.triggered.connect(
+                lambda _c=False, k=vid, nxt=not is_on: bar.set_auto_rotate_view_enabled(k, nxt)
+            )
+            views_menu.addAction(act_item)
+
+        act_pause_hover = QAction(menu_icons["pause_hover"], "悬停时暂停自动切换", view_menu)
+        act_pause_hover.setCheckable(True)
+        act_pause_hover.setChecked(bar.auto_rotate_pause_on_hover())
+        act_pause_hover.triggered.connect(
+            lambda checked: bar.set_auto_rotate_pause_on_hover(bool(checked))
+        )
+        view_menu.addAction(act_pause_hover)
+
+        view_menu.addSeparator()
+        act_more = QAction(menu_icons["settings"], "自定义顺序与更多设置...", view_menu)
+        act_more.triggered.connect(lambda: bar.request_settings_page.emit(2))
+        view_menu.addAction(act_more)
 
     def _add_daily_actions(self, menu: QMenu, menu_icons: dict) -> None:
         bar = self._bar
@@ -225,12 +296,25 @@ class BarContextMenuBuilder:
 
         act_capsule.triggered.connect(_toggle_capsule_mode)
 
+        act_ai_dock = QAction(menu_icons["ai_dock"], "任务栏常驻 AI 图标", menu)
+        act_ai_dock.setCheckable(True)
+        act_ai_dock.setChecked(bool(bar._cfg.get("style", {}).get("showAiDockOnBar", True)))
+
+        def _toggle_ai_dock(checked: bool):
+            bar._cfg.setdefault("style", {})["showAiDockOnBar"] = bool(checked)
+            config_mod.save_config(bar._cfg)
+            bar.refresh_content()
+            bar.content_width_changed.emit(bar.desired_width())
+
+        act_ai_dock.triggered.connect(_toggle_ai_dock)
+
         act_autostart = QAction(menu_icons["launch"], "开机自启动", menu)
         act_autostart.setCheckable(True)
         act_autostart.setChecked(autostart.is_enabled())
         act_autostart.triggered.connect(lambda checked: autostart.enable() if checked else autostart.disable())
 
         menu.addMenu(theme_menu)
+        menu.addAction(act_ai_dock)
         menu.addAction(act_capsule)
         menu.addAction(act_autostart)
 

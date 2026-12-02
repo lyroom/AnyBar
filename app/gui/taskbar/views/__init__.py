@@ -13,14 +13,18 @@ if TYPE_CHECKING:
 
 VIEW_SCHEDULE = "schedule"
 VIEW_SYSTEM = "system"
+VIEW_BATTERY = "battery"
 VIEW_QUOTA = "quota"
 VIEW_WEATHER = "weather"
+VIEW_AI = "ai"
 
 VIEW_LABELS: dict[str, str] = {
     VIEW_SCHEDULE: "日程待办",
     VIEW_SYSTEM: "系统硬件",
+    VIEW_BATTERY: "设备电量",
     VIEW_QUOTA: "算力套餐",
     VIEW_WEATHER: "实时天气",
+    VIEW_AI: "AI 快捷",
 }
 
 
@@ -64,6 +68,7 @@ class BarViewRegistry:
 
 def build_default_view_registry() -> BarViewRegistry:
     """按固定视觉轮转顺序装配默认视图策略注册表。"""
+    from .ai_view import AiLinksViewStrategy
     from .schedule_view import ScheduleViewStrategy
     from .tiles_view import TilesViewStrategy
     from .weather_view import WeatherViewStrategy
@@ -71,14 +76,18 @@ def build_default_view_registry() -> BarViewRegistry:
     reg = BarViewRegistry()
     reg.register(ScheduleViewStrategy())
     reg.register(TilesViewStrategy(view_id=VIEW_SYSTEM, label=VIEW_LABELS[VIEW_SYSTEM], is_system=True))
+    reg.register(TilesViewStrategy(view_id=VIEW_BATTERY, label=VIEW_LABELS[VIEW_BATTERY], is_system=False, mode="battery"))
     reg.register(WeatherViewStrategy())
     reg.register(TilesViewStrategy(view_id=VIEW_QUOTA, label=VIEW_LABELS[VIEW_QUOTA], is_system=False))
+    reg.register(AiLinksViewStrategy())
     return reg
 
 
 __all__ = [
     "BarViewRegistry",
     "BarViewStrategy",
+    "VIEW_AI",
+    "VIEW_BATTERY",
     "VIEW_LABELS",
     "VIEW_QUOTA",
     "VIEW_SCHEDULE",

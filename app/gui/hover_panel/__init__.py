@@ -1,6 +1,8 @@
-"""app.gui.hover_panel — 悬停浮窗壳层、卡片注册表与 7 大高内聚业务卡片。"""
+"""app.gui.hover_panel — 悬停浮窗壳层、卡片注册表与 8 大高内聚业务卡片。"""
 
 from .cards import (
+    AiLinkTile,
+    AiLinksPanelCard,
     AppleCheckCircle,
     BasePanelCard,
     DayList,
@@ -25,6 +27,8 @@ from .primitives import Badge, Divider, FrostedGlassTile, HoverPill, InnerTile, 
 from .registry import PanelCardRegistry, build_default_card_registry
 
 __all__ = [
+    "AiLinkTile",
+    "AiLinksPanelCard",
     "AppleCheckCircle",
     "Badge",
     "BasePanelCard",

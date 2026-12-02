@@ -46,6 +46,7 @@ Desktop.ini
 data/config.json
 data/uia_cache.json
 data/weather_cache.json
+data/ai_icons/
 # merkle snapshot
 .merkle-snapshot.json
 

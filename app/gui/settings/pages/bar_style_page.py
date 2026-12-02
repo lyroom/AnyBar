@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -16,12 +17,14 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSpinBox,
+    QVBoxLayout,
     QWidget,
 )
 
+from app.core import config as config_mod
 from app.gui import widgets as ui_parts
 from app.platform import glass
-from app.styles import qss_engine, theme, tokens
+from app.styles import icons, qss_engine, theme, tokens
 
 from ..form_helpers import SettingsFormContext
 from .base import BaseSettingsPage
@@ -30,10 +33,20 @@ _CAPSULE_SLOT_OPTIONS = [
     ("实时天气", "weather"),
     ("CPU 占用", "cpu"),
     ("内存占用", "ram"),
+    ("设备电量", "battery"),
     ("算力额度", "quota"),
     ("实时网速", "net"),
     ("Git 状态", "dev"),
 ]
+
+_ROTATE_VIEW_META = {
+    "schedule": ("日程待办", "当前时段提醒、专注倒计时与未完成待办跑马灯", "schedule"),
+    "system": ("系统硬件", "CPU、内存与硬盘占用率线型遥测", "cpu"),
+    "battery": ("设备电量", "蓝牙键鼠、耳机与手柄实时电量及充电遥测", "battery"),
+    "weather": ("实时天气", "所在地矢量天气图标、实时气温与气象详情", "weather"),
+    "quota": ("算力套餐", "AI 模型套餐剩余额度与用量进度条", "spark"),
+    "ai": ("AI 快捷", "纯图标模式展示常用 AI 网页快捷入口", "ai_hub"),
+}
 
 _COLOR_KEYS = (
     "darkThemeColor",
@@ -61,16 +74,24 @@ class BarStylePage(BaseSettingsPage):
         self.display_mode_combo: QComboBox | None = None
         self.capsule_left_combo: QComboBox | None = None
         self.capsule_right_combo: QComboBox | None = None
+        self.ai_dock_check: ui_parts.ToggleSwitch | None = None
         self._bg_mode: QComboBox | None = None
         self._width_spin: QSpinBox | None = None
         self._speed_slider: QSlider | None = None
         self._speed_label: QLabel | None = None
         self._gap_spin: QSpinBox | None = None
         self._pause_spin: QSpinBox | None = None
+        self.auto_rotate_check: ui_parts.ToggleSwitch | None = None
+        self.auto_rotate_sec_spin: QSpinBox | None = None
+        self.auto_rotate_hover_check: ui_parts.ToggleSwitch | None = None
+        self.rotate_views_container: ui_parts.AnimatedReorderContainer | None = None
+        self.rotate_view_items: list[dict[str, Any]] = []
+        self._rotate_view_entries: list[dict[str, Any]] = []
 
     def build(self, ctx: SettingsFormContext) -> QWidget:
         self._ctx = ctx
         self.color_buttons = {}
+        self._rotate_view_entries = []
         m = ctx.metrics
         page, lay = ctx.make_scroll_page()
 
@@ -142,6 +163,13 @@ class BarStylePage(BaseSettingsPage):
             desc="长条展现全量文字与待办；双列胶囊极窄常驻（~128px），悬停平滑展开",
         )
 
+        self.ai_dock_check = ui_parts.ToggleSwitch("在常驻条右侧展示真实 AI 图标（单击直达网页）", ctx.dark, ctx.scale)
+        g_bar.add_setting_row(
+            "任务栏常驻 AI 图标",
+            [self.ai_dock_check],
+            desc="无需等待浮窗弹出，点击任务栏图标直接用默认浏览器打开对应 AI；可在「界面与浮窗」页自定义链接与图标",
+        )
+
         self.capsule_left_combo = QComboBox()
         self.capsule_left_combo.setFixedHeight(m.edit_h)
         self.capsule_left_combo.setMinimumWidth(ctx.px(114))
@@ -193,7 +221,66 @@ class BarStylePage(BaseSettingsPage):
         g_bar.add_setting_row("最大宽度上限", [self._width_spin], desc="仅标准长条模式生效")
         lay.addWidget(g_bar)
 
-        # 组 3：跑马灯滚动
+        # 组 3：视图自动切换
+        reset_rotate_btn = ctx.make_action_btn("恢复默认顺序", "reset")
+        reset_rotate_btn.setFixedHeight(ctx.px(30))
+        reset_rotate_btn.clicked.connect(self.reset_rotate_views_to_default)
+
+        g_rotate = ui_parts.SettingGroupCard(
+            ctx.dark,
+            ctx.scale,
+            title="视图自动切换",
+            icon_name="rotate",
+            header_right=reset_rotate_btn,
+        )
+
+        self.auto_rotate_check = ui_parts.ToggleSwitch("定时自动轮播常驻条视图", ctx.dark, ctx.scale)
+        g_rotate.add_setting_row(
+            "自动切换视图",
+            [self.auto_rotate_check],
+            desc="按下方顺序与间隔在勾选的可用视图间平滑切换；也可通过任务栏右键「常驻视图...」快速控制",
+        )
+
+        self.auto_rotate_sec_spin = QSpinBox()
+        self.auto_rotate_sec_spin.setRange(
+            config_mod.AUTO_ROTATE_MIN_SEC, config_mod.AUTO_ROTATE_MAX_SEC
+        )
+        self.auto_rotate_sec_spin.setSuffix(" 秒")
+        self.auto_rotate_sec_spin.setFixedWidth(ctx.px(88))
+        self.auto_rotate_sec_spin.setFixedHeight(m.edit_h)
+        self.auto_rotate_sec_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        g_rotate.add_setting_row(
+            "切换间隔",
+            [self.auto_rotate_sec_spin],
+            desc="支持 3–300 秒自定义（默认 10 秒），自动跳过当前无数据的视图",
+        )
+
+        self.auto_rotate_hover_check = ui_parts.ToggleSwitch(
+            "鼠标悬停在任务栏条时暂停切换", ctx.dark, ctx.scale
+        )
+        g_rotate.add_setting_row(
+            "交互暂停",
+            [self.auto_rotate_hover_check],
+            desc="浮窗展开、打开右键菜单、专注模式与全屏时始终自动暂停；手动切换后重新计时",
+        )
+
+        rot_tip = ctx.make_tip(
+            "开启或关闭右侧开关控制视图是否参与轮播；按住左侧 ≡ 抓手上下拖拽即可调整自动切换顺序。"
+        )
+        rot_tip.setContentsMargins(0, ctx.px(6), 0, ctx.px(2))
+        g_rotate.add_row(rot_tip, divider=False)
+        lay.addWidget(g_rotate)
+
+        self.rotate_views_container = ui_parts.AnimatedReorderContainer(
+            row_h=m.panel_row_h,
+            spacing=ctx.px(8),
+            dark=ctx.dark,
+            scale=ctx.scale,
+        )
+        self.rotate_views_container.orderChanged.connect(self._on_rotate_order_changed)
+        lay.addWidget(self.rotate_views_container)
+
+        # 组 4：跑马灯滚动
         g_motion = ui_parts.SettingGroupCard(
             ctx.dark, ctx.scale, title="跑马灯滚动", icon_name="rotate"
         )
@@ -302,6 +389,102 @@ class BarStylePage(BaseSettingsPage):
         if self._bg_mode is not None and "bgColor" in self.color_buttons:
             self.color_buttons["bgColor"].setEnabled(self._bg_mode.currentIndex() == 1)
 
+    def reset_rotate_views_to_default(self) -> None:
+        self.rotate_view_items = copy.deepcopy(config_mod.DEFAULT_BAR_ROTATE_VIEWS)
+        self.refresh_rotate_views_ui()
+        if self._ctx is not None:
+            self._ctx.schedule_preview()
+            self._ctx.show_toast("已恢复默认轮播视图顺序", "info")
+
+    def refresh_rotate_views_ui(self) -> None:
+        if self._ctx is None or self.rotate_views_container is None:
+            return
+        ctx = self._ctx
+        m = ctx.metrics
+        container = self.rotate_views_container
+        container.clear_cards()
+
+        t = tokens.get_tokens(ctx.dark)
+        color_map = {
+            "schedule": t.warn_solid,
+            "system": t.info,
+            "weather": t.info,
+            "quota": t.violet,
+            "ai": t.accent,
+        }
+
+        self._rotate_view_entries = []
+        for item in self.rotate_view_items:
+            vid = str(item.get("id", ""))
+            title, desc, ic_name = _ROTATE_VIEW_META.get(vid, (vid, "", "layers"))
+            ic_color = color_map.get(vid, t.accent)
+            is_on = bool(item.get("enabled", True))
+
+            card, h = ctx.make_row_card(height=m.panel_row_h)
+            h.setContentsMargins(ctx.px(10), ctx.px(6), ctx.px(14), ctx.px(6))
+            h.setSpacing(ctx.px(10))
+
+            handle = ui_parts.ReorderHandle(card, container, dark=ctx.dark, scale=ctx.scale)
+            handle.setFixedSize(m.handle_w, ctx.px(40))
+            h.addWidget(handle, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            ic_w = icons.IconWidget(ic_name, ic_color if is_on else t.text_disabled, size=ctx.px(16))
+            h.addWidget(ic_w, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            v_text = QVBoxLayout()
+            v_text.setContentsMargins(0, 0, 0, 0)
+            v_text.setSpacing(ctx.px(2))
+            v_text.addStretch(1)
+
+            lbl_title = QLabel(title)
+            lbl_title.setFont(theme.ui_font(12.5 * ctx.scale, 600))
+            qss_engine.set_role(lbl_title, "primary" if is_on else "muted", polish=False)
+            v_text.addWidget(lbl_title)
+
+            if desc:
+                lbl_desc = QLabel(desc)
+                lbl_desc.setFont(theme.ui_font(11 * ctx.scale, 400))
+                qss_engine.set_role(lbl_desc, "muted", polish=False)
+                v_text.addWidget(lbl_desc)
+
+            v_text.addStretch(1)
+            h.addLayout(v_text, 1)
+
+            sw = ui_parts.ToggleSwitch("", ctx.dark, ctx.scale)
+            sw.setChecked(is_on)
+            h.addWidget(sw, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            def _bind_toggle(cur_item, cur_title_lbl, cur_ic, active_col):
+                def _do_toggle(checked: bool):
+                    cur_item["enabled"] = bool(checked)
+                    qss_engine.set_role(cur_title_lbl, "primary" if checked else "muted", polish=True)
+                    cur_ic.set_color(active_col if checked else t.text_disabled)
+                    ctx.schedule_preview()
+                return _do_toggle
+
+            sw.toggled.connect(_bind_toggle(item, lbl_title, ic_w, ic_color))
+            self._rotate_view_entries.append({"item": item, "card": card})
+            container.add_card(card)
+
+    def _on_rotate_order_changed(self) -> None:
+        if self.rotate_views_container is None or not self._rotate_view_entries:
+            return
+        item_of = {e["card"]: e["item"] for e in self._rotate_view_entries}
+        entry_of = {e["card"]: e for e in self._rotate_view_entries}
+        ordered_items, ordered_entries = [], []
+        for c in self.rotate_views_container.cards():
+            if c in item_of:
+                ordered_items.append(item_of[c])
+                ordered_entries.append(entry_of[c])
+        for e in self._rotate_view_entries:
+            if e not in ordered_entries:
+                ordered_items.append(e["item"])
+                ordered_entries.append(e)
+        self.rotate_view_items = ordered_items
+        self._rotate_view_entries = ordered_entries
+        if self._ctx is not None:
+            self._ctx.schedule_preview()
+
     def load(self, cfg: dict[str, Any]) -> None:
         if self._ctx is None or self._font_combo is None:
             return
@@ -323,6 +506,8 @@ class BarStylePage(BaseSettingsPage):
 
         disp_mode = style.get("displayMode", "full")
         self.display_mode_combo.setCurrentIndex(0 if disp_mode != "capsule" else 1)
+        if self.ai_dock_check is not None:
+            self.ai_dock_check.setChecked(bool(style.get("showAiDockOnBar", True)))
 
         cl = str(style.get("capsuleLeft", "weather"))
         idx_l = self.capsule_left_combo.findData(cl)
@@ -333,6 +518,20 @@ class BarStylePage(BaseSettingsPage):
         idx_r = self.capsule_right_combo.findData(cr)
         if idx_r >= 0:
             self.capsule_right_combo.setCurrentIndex(idx_r)
+
+        if self.auto_rotate_check is not None:
+            self.auto_rotate_check.setChecked(bool(style.get("autoRotate", False)))
+        if self.auto_rotate_sec_spin is not None:
+            try:
+                rot_sec = int(style.get("autoRotateSec", config_mod.AUTO_ROTATE_DEFAULT_SEC))
+            except (TypeError, ValueError):
+                rot_sec = config_mod.AUTO_ROTATE_DEFAULT_SEC
+            rot_sec = max(config_mod.AUTO_ROTATE_MIN_SEC, min(config_mod.AUTO_ROTATE_MAX_SEC, rot_sec))
+            self.auto_rotate_sec_spin.setValue(rot_sec)
+        if self.auto_rotate_hover_check is not None:
+            self.auto_rotate_hover_check.setChecked(bool(style.get("autoRotatePauseOnHover", True)))
+        self.rotate_view_items = config_mod.normalize_auto_rotate_views(style.get("autoRotateViews"))
+        self.refresh_rotate_views_ui()
 
         for combo in (self._font_combo, self._bg_mode):
             self._ctx.fit_combo_to_text(combo)
@@ -356,8 +555,19 @@ class BarStylePage(BaseSettingsPage):
         style["scrollPauseSec"] = self._pause_spin.value()
         style["width"] = self._width_spin.value()
         style["displayMode"] = "capsule" if self.display_mode_combo.currentIndex() == 1 else "full"
+        if self.ai_dock_check is not None:
+            style["showAiDockOnBar"] = self.ai_dock_check.isChecked()
         style["capsuleLeft"] = str(self.capsule_left_combo.currentData() or "weather")
         style["capsuleRight"] = str(self.capsule_right_combo.currentData() or "cpu")
+        if self.auto_rotate_check is not None:
+            style["autoRotate"] = self.auto_rotate_check.isChecked()
+        if self.auto_rotate_sec_spin is not None:
+            style["autoRotateSec"] = self.auto_rotate_sec_spin.value()
+        if self.auto_rotate_hover_check is not None:
+            style["autoRotatePauseOnHover"] = self.auto_rotate_hover_check.isChecked()
+        style["autoRotateViews"] = config_mod.normalize_auto_rotate_views(
+            copy.deepcopy(self.rotate_view_items)
+        )
 
     def connect_preview(self) -> None:
         if self._ctx is None or self._font_combo is None:
@@ -368,8 +578,16 @@ class BarStylePage(BaseSettingsPage):
         )
         for w in (self._size_spin, self._speed_slider, self._gap_spin, self._pause_spin, self._width_spin):
             w.valueChanged.connect(ctx.schedule_preview)
+        if self.auto_rotate_sec_spin is not None:
+            self.auto_rotate_sec_spin.valueChanged.connect(ctx.schedule_preview)
         for w in (self._bold_check, self._auto_color):
             w.stateChanged.connect(ctx.schedule_preview)
+        if self.ai_dock_check is not None:
+            self.ai_dock_check.stateChanged.connect(ctx.schedule_preview)
+        if self.auto_rotate_check is not None:
+            self.auto_rotate_check.stateChanged.connect(ctx.schedule_preview)
+        if self.auto_rotate_hover_check is not None:
+            self.auto_rotate_hover_check.stateChanged.connect(ctx.schedule_preview)
         self._auto_color.stateChanged.connect(self._sync_auto_color_enabled)
         self._font_combo.currentFontChanged.connect(ctx.schedule_preview)
         self._font_combo.currentFontChanged.connect(lambda *_: ctx.fit_combo_to_text(self._font_combo))
@@ -379,3 +597,9 @@ class BarStylePage(BaseSettingsPage):
         self.display_mode_combo.currentIndexChanged.connect(ctx.schedule_preview)
         self.capsule_left_combo.currentIndexChanged.connect(ctx.schedule_preview)
         self.capsule_right_combo.currentIndexChanged.connect(ctx.schedule_preview)
+
+    def on_scale_changed(self, dark: bool, scale: float) -> None:
+        if self.rotate_views_container is not None and self._ctx is not None:
+            self.rotate_views_container.set_dark_scale(
+                dark, scale, self._ctx.metrics.panel_row_h, self._ctx.px(8)
+            )

@@ -5,15 +5,16 @@ from __future__ import annotations
 import copy
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtWidgets import QFileDialog, QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
+from app.core import ai_icons
 from app.core import config as config_mod
 from app.gui import widgets as ui_parts
 from app.platform import autostart
-from app.styles import icons, qss_engine, theme, tokens
+from app.styles import ai_icon_cache, icons, qss_engine, theme, tokens
 
-from ..form_helpers import SettingsFormContext
+from ..form_helpers import SettingsFormContext, set_edit_text
 from .base import BaseSettingsPage
 
 THEME_MODE_KEYS = ("auto", "light", "dark")
@@ -34,10 +35,14 @@ class AppearancePage(BaseSettingsPage):
         self.panel_cards_container: ui_parts.AnimatedReorderContainer | None = None
         self.panel_card_items: list[dict[str, Any]] = []
         self._panel_card_entries: list[dict[str, Any]] = []
+        self.ai_link_rows: list[dict[str, Any]] = []
+        self._ai_links_box: QVBoxLayout | None = None
+        self._ai_icon_bound = False
 
     def build(self, ctx: SettingsFormContext) -> QWidget:
         self._ctx = ctx
         self._panel_card_entries = []
+        self.ai_link_rows = []
         m = ctx.metrics
         page, lay = ctx.make_scroll_page()
 
@@ -91,6 +96,32 @@ class AppearancePage(BaseSettingsPage):
         )
         self.panel_cards_container.orderChanged.connect(self._on_order_changed)
         lay.addWidget(self.panel_cards_container)
+
+        # 3. AI 快捷入口自定义管理
+        reset_ai_btn = ctx.make_action_btn("恢复默认 AI", "reset")
+        reset_ai_btn.setFixedHeight(ctx.px(30))
+        reset_ai_btn.clicked.connect(self.reset_ai_links_to_default)
+
+        g_ai_hdr = ui_parts.SettingGroupCard(
+            ctx.dark,
+            ctx.scale,
+            title="AI 快捷入口管理",
+            icon_name="ai_hub",
+            header_right=reset_ai_btn,
+        )
+        ai_tip = ctx.make_tip(
+            "同时用于任务栏常驻 AI 图标栏与悬浮窗卡片；点击左侧图标按钮可自定义本地图片，点刷新可自动抓取官网图标。"
+        )
+        ai_tip.setContentsMargins(0, ctx.px(6), 0, ctx.px(2))
+        g_ai_hdr.add_row(ai_tip, divider=False)
+        lay.addWidget(g_ai_hdr)
+
+        ai_list_host = QWidget()
+        self._ai_links_box = QVBoxLayout(ai_list_host)
+        self._ai_links_box.setContentsMargins(0, 0, 0, 0)
+        self._ai_links_box.setSpacing(ctx.px(6))
+        lay.addWidget(ai_list_host)
+        lay.addWidget(ctx.make_add_btn("+ 添加自定义 AI 网页", self.add_ai_link_row))
         lay.addStretch(1)
         return page
 
@@ -114,9 +145,11 @@ class AppearancePage(BaseSettingsPage):
             "schedule": ("schedule", t.warn_solid),
             "todos": ("todo", t.accent),
             "system": ("cpu", t.info),
+            "battery": ("battery", t.ok_solid),
             "quotas": ("spark", t.violet),
             "weather": ("weather", t.info),
             "dev": ("git", t.ok_solid),
+            "ai_links": ("ai_hub", t.accent),
         }
 
         self._panel_card_entries = []
@@ -192,6 +225,186 @@ class AppearancePage(BaseSettingsPage):
         if self._ctx is not None:
             self._ctx.schedule_preview()
 
+    def _refresh_ai_row_icon(self, entry: dict[str, Any]) -> None:
+        if self._ctx is None:
+            return
+        ctx = self._ctx
+        btn: QPushButton = entry["icon_btn"]
+        link_snap = {
+            "id": entry["id"],
+            "name": entry["name"].text().strip(),
+            "url": entry["url"].text().strip(),
+            "icon": entry["icon"],
+            "iconPath": entry["iconPath"],
+            "color": entry["color"],
+        }
+        ic_sz = ctx.px(18)
+        btn.setIcon(ai_icon_cache.make_ai_qicon(link_snap, size_px=ic_sz, dark=ctx.dark))
+        btn.setIconSize(QSize(ic_sz, ic_sz))
+        tip_extra = f"\n当前自定义图标：{entry['iconPath']}" if entry["iconPath"] else "\n当前使用网站自动抓取图标"
+        btn.setToolTip(f"点击选择本地自定义图标（PNG / ICO / JPG / SVG / WEBP）{tip_extra}")
+
+    def _on_ai_icon_ready(self, _url: str) -> None:
+        for entry in list(self.ai_link_rows):
+            try:
+                self._refresh_ai_row_icon(entry)
+            except RuntimeError:
+                pass
+
+    def _pick_custom_ai_icon(self, entry: dict[str, Any]) -> None:
+        if self._ctx is None:
+            return
+        ctx = self._ctx
+        path, _ = QFileDialog.getOpenFileName(
+            ctx.dialog,
+            "选择自定义 AI 图标",
+            "",
+            "图片文件 (*.png *.ico *.jpg *.jpeg *.webp *.svg);;所有文件 (*.*)",
+        )
+        if not path:
+            return
+        imported = ai_icons.import_custom_icon(path, link_id=entry["id"] or entry["name"].text().strip())
+        if not imported:
+            ctx.show_toast("无法识别该图标文件，请选择常见图片格式", "warn")
+            return
+        entry["iconPath"] = imported
+        ai_icon_cache.clear_cache()
+        self._refresh_ai_row_icon(entry)
+        ctx.schedule_preview()
+        ctx.show_toast("已应用自定义图标", "ok")
+
+    def _refetch_ai_icon(self, entry: dict[str, Any]) -> None:
+        if self._ctx is None:
+            return
+        ctx = self._ctx
+        url = config_mod.normalize_ai_url(entry["url"].text())
+        if not url:
+            ctx.show_toast("请先填写有效的网页链接", "warn")
+            return
+        entry["iconPath"] = ""
+        ai_icon_cache.clear_cache()
+        self._refresh_ai_row_icon(entry)
+        ai_icons.get_ai_icon_service().ensure_links([{"url": url, "iconPath": ""}], force=True)
+        ctx.schedule_preview()
+        ctx.show_toast("正在重新抓取官网图标...", "info")
+
+    def add_ai_link_row(self, item: dict[str, Any] | None = None) -> dict[str, Any]:
+        assert self._ctx is not None and self._ai_links_box is not None
+        ctx = self._ctx
+        m = ctx.metrics
+        t = tokens.get_tokens(ctx.dark)
+        data = item if isinstance(item, dict) else {}
+
+        icon_name = str(data.get("icon", "") or "external")
+        if icon_name not in icons.ICON_PAINTERS:
+            icon_name = "external"
+        icon_path = str(data.get("iconPath", "") or "").strip()
+        color = str(data.get("color", "") or t.accent)
+        link_id = str(data.get("id", "") or "")
+        is_on = bool(data.get("enabled", True))
+
+        card, h = ctx.make_row_card()
+        h.setContentsMargins(ctx.px(8), ctx.px(6), ctx.px(8), ctx.px(6))
+        h.setSpacing(ctx.px(7))
+
+        icon_btn = QPushButton()
+        icon_btn.setObjectName("iconToolBtn")
+        icon_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        icon_btn.setAutoDefault(False)
+        icon_btn.setDefault(False)
+        icon_btn.setFixedSize(m.edit_h, m.edit_h)
+        h.addWidget(icon_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        name_edit = QLineEdit()
+        name_edit.setPlaceholderText("显示名称（如 ChatGPT）")
+        name_edit.setFixedWidth(ctx.px(106))
+        name_edit.setFixedHeight(m.edit_h)
+        set_edit_text(name_edit, str(data.get("name", "") or ""))
+        h.addWidget(name_edit, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        url_edit = QLineEdit()
+        url_edit.setPlaceholderText("https://...")
+        url_edit.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        url_edit.setFixedHeight(m.edit_h)
+        set_edit_text(url_edit, str(data.get("url", "") or ""))
+        h.addWidget(url_edit, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        fetch_btn = QPushButton()
+        fetch_btn.setObjectName("iconToolBtn")
+        fetch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        fetch_btn.setAutoDefault(False)
+        fetch_btn.setDefault(False)
+        fetch_btn.setFixedSize(m.edit_h, m.edit_h)
+        fetch_btn.setIcon(icons.make_qicon("refresh", t.text_muted, size=ctx.px(13)))
+        fetch_btn.setIconSize(QSize(ctx.px(13), ctx.px(13)))
+        fetch_btn.setToolTip("重新自动抓取该网址的官网真实图标（并重置自定义图标）")
+        h.addWidget(fetch_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        sw = ui_parts.ToggleSwitch("", ctx.dark, ctx.scale)
+        sw.setChecked(is_on)
+        h.addWidget(sw, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        entry: dict[str, Any] = {
+            "id": link_id,
+            "icon": icon_name,
+            "iconPath": icon_path,
+            "color": color,
+            "name": name_edit,
+            "url": url_edit,
+            "enabled": sw,
+            "icon_btn": icon_btn,
+            "fetch_btn": fetch_btn,
+            "card": card,
+        }
+        self._refresh_ai_row_icon(entry)
+
+        def _remove_this(_checked: bool = False, e=entry):
+            if e in self.ai_link_rows:
+                self.ai_link_rows.remove(e)
+            if self._ai_links_box is not None:
+                self._ai_links_box.removeWidget(e["card"])
+            e["card"].deleteLater()
+            ctx.schedule_preview()
+
+        trash = ctx.make_del_btn(_remove_this)
+        h.addWidget(trash, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        icon_btn.clicked.connect(lambda _c=False, e=entry: self._pick_custom_ai_icon(e))
+        fetch_btn.clicked.connect(lambda _c=False, e=entry: self._refetch_ai_icon(e))
+
+        def _on_url_done(e=entry):
+            if not e["iconPath"]:
+                url = config_mod.normalize_ai_url(e["url"].text())
+                if url:
+                    ai_icons.get_ai_icon_service().ensure_links([{"url": url, "iconPath": ""}])
+            self._refresh_ai_row_icon(e)
+
+        url_edit.editingFinished.connect(_on_url_done)
+        sw.toggled.connect(lambda _checked: ctx.schedule_preview())
+        name_edit.textChanged.connect(ctx.schedule_preview)
+        url_edit.textChanged.connect(ctx.schedule_preview)
+
+        self.ai_link_rows.append(entry)
+        self._ai_links_box.addWidget(card)
+        return entry
+
+    def _clear_ai_link_rows(self) -> None:
+        if self._ai_links_box is None:
+            self.ai_link_rows = []
+            return
+        for entry in list(self.ai_link_rows):
+            self._ai_links_box.removeWidget(entry["card"])
+            entry["card"].deleteLater()
+        self.ai_link_rows = []
+
+    def reset_ai_links_to_default(self) -> None:
+        self._clear_ai_link_rows()
+        for item in copy.deepcopy(config_mod.DEFAULT_AI_LINKS):
+            self.add_ai_link_row(item)
+        if self._ctx is not None:
+            self._ctx.schedule_preview()
+            self._ctx.show_toast("已恢复默认 AI 快捷入口", "info")
+
     def sync_theme_mode_selection(self, mode: str) -> None:
         if self.theme_mode_seg is not None:
             tm_idx = THEME_MODE_KEYS.index(mode) if mode in THEME_MODE_KEYS else 0
@@ -212,6 +425,17 @@ class AppearancePage(BaseSettingsPage):
             self.panel_card_items = copy.deepcopy(config_mod.DEFAULT_PANEL_CARDS)
         self.refresh_ui()
 
+        self._clear_ai_link_rows()
+        raw_links = cfg.get("aiLinks")
+        links = config_mod.DEFAULT_AI_LINKS if raw_links is None else config_mod.normalize_ai_links(raw_links)
+        for item in links:
+            self.add_ai_link_row(item)
+        svc = ai_icons.get_ai_icon_service()
+        if not self._ai_icon_bound:
+            svc.icon_ready.connect(self._on_ai_icon_ready)
+            self._ai_icon_bound = True
+        svc.ensure_links(links)
+
     def collect(self, cfg: dict[str, Any]) -> None:
         style = cfg.setdefault("style", {})
         if self.theme_mode_seg is not None:
@@ -219,6 +443,22 @@ class AppearancePage(BaseSettingsPage):
             if 0 <= tm_idx < len(THEME_MODE_KEYS):
                 style["themeMode"] = THEME_MODE_KEYS[tm_idx]
         cfg["panelCards"] = copy.deepcopy(self.panel_card_items)
+        raw_links = []
+        for idx, e in enumerate(self.ai_link_rows):
+            url = config_mod.normalize_ai_url(e["url"].text())
+            if not url:
+                continue
+            name = e["name"].text().strip() or f"AI {idx + 1}"
+            raw_links.append({
+                "id": e["id"] or f"custom_{idx + 1}",
+                "name": name,
+                "url": url,
+                "icon": e["icon"],
+                "iconPath": e.get("iconPath", ""),
+                "color": e["color"],
+                "enabled": e["enabled"].isChecked(),
+            })
+        cfg["aiLinks"] = raw_links
 
     def connect_preview(self) -> None:
         if self.theme_mode_seg is not None:

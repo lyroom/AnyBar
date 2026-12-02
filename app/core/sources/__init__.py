@@ -138,6 +138,7 @@ def load_user_plugins(plugins_dir: Path | None = None) -> list[str]:
 
 def _load_builtin_sources() -> None:
     from . import (  # noqa: F401
+        battery_source,
         claude_source,
         cursor_source,
         deepseek_source,

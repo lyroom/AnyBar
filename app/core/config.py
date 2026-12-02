@@ -74,6 +74,12 @@ DEFAULT_PANEL_CARDS = [
         "enabled": True,
     },
     {
+        "id": "battery",
+        "name": "无线设备电量",
+        "desc": "蓝牙键鼠、耳机、罗技与手柄实时电量及充电状态",
+        "enabled": True,
+    },
+    {
         "id": "quotas",
         "name": "算力与额度",
         "desc": "AI 模型套餐剩余额度、用量百分比与周期刷新",
@@ -91,7 +97,196 @@ DEFAULT_PANEL_CARDS = [
         "desc": "当前分支、工作区未提交改动数与一键唤起系统终端",
         "enabled": True,
     },
+    {
+        "id": "ai_links",
+        "name": "AI 快捷入口",
+        "desc": "一键直达 Google AI Studio、Gemini、DeepSeek 等常用 AI 网页",
+        "enabled": True,
+    },
 ]
+
+DEFAULT_AI_LINKS = [
+    {
+        "id": "aistudio",
+        "name": "AI Studio",
+        "url": "https://aistudio.google.com/",
+        "icon": "ai_studio",
+        "iconPath": "",
+        "color": "#4285F4",
+        "enabled": True,
+    },
+    {
+        "id": "gemini",
+        "name": "Gemini",
+        "url": "https://gemini.google.com/",
+        "icon": "ai_gemini",
+        "iconPath": "",
+        "color": "#8B5CF6",
+        "enabled": True,
+    },
+    {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "url": "https://chat.deepseek.com/",
+        "icon": "ai_deepseek",
+        "iconPath": "",
+        "color": "#4D6BFE",
+        "enabled": True,
+    },
+    {
+        "id": "kimi",
+        "name": "Kimi",
+        "url": "https://www.kimi.com/",
+        "icon": "ai_kimi",
+        "iconPath": "",
+        "color": "#06B6D4",
+        "enabled": True,
+    },
+    {
+        "id": "doubao",
+        "name": "豆包",
+        "url": "https://www.doubao.com/chat/",
+        "icon": "ai_doubao",
+        "iconPath": "",
+        "color": "#3B82F6",
+        "enabled": True,
+    },
+    {
+        "id": "qianwen",
+        "name": "通义千问",
+        "url": "https://tongyi.aliyun.com/qianwen/",
+        "icon": "ai_qianwen",
+        "iconPath": "",
+        "color": "#6366F1",
+        "enabled": True,
+    },
+]
+
+
+def normalize_ai_url(url: str) -> str:
+    """规范化 AI 快捷网页地址：仅允许 http/https 协议，裸域名自动补全 https://。"""
+    s = str(url or "").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if low.startswith("http://") or low.startswith("https://"):
+        return s
+    # 拒绝 javascript:/file:/data: 等非网页协议
+    if ":" in s.split("/", 1)[0]:
+        return ""
+    if "." in s and " " not in s:
+        return "https://" + s
+    return ""
+
+
+def normalize_ai_links(raw_links) -> list[dict]:
+    """规范化 AI 快捷入口列表，保留合法 http/https 条目与图标/主题色元数据。"""
+    if not isinstance(raw_links, list):
+        return copy.deepcopy(DEFAULT_AI_LINKS)
+    by_id = {item["id"]: item for item in DEFAULT_AI_LINKS}
+    out: list[dict] = []
+    for idx, item in enumerate(raw_links):
+        if not isinstance(item, dict):
+            continue
+        url = normalize_ai_url(item.get("url", ""))
+        if not url:
+            continue
+        raw_id = str(item.get("id", "") or "").strip()
+        preset = by_id.get(raw_id)
+        name = str(item.get("name", "") or "").strip()
+        if not name:
+            name = preset["name"] if preset else f"AI {idx + 1}"
+        icon = str(item.get("icon", "") or "").strip() or (preset["icon"] if preset else "external")
+        icon_path = str(item.get("iconPath", "") or "").strip()
+        color = str(item.get("color", "") or "").strip()
+        if not (color.startswith("#") and len(color) in (4, 7)):
+            color = preset["color"] if preset else "#3B82F6"
+        out.append({
+            "id": raw_id or f"custom_{idx + 1}",
+            "name": name,
+            "url": url,
+            "icon": icon,
+            "iconPath": icon_path,
+            "color": color,
+            "enabled": bool(item.get("enabled", True)),
+        })
+    return out
+
+
+BAR_VIEW_IDS = ("schedule", "system", "battery", "weather", "quota", "ai")
+AUTO_ROTATE_MIN_SEC = 3
+AUTO_ROTATE_MAX_SEC = 300
+AUTO_ROTATE_DEFAULT_SEC = 10
+AUTO_ROTATE_PRESETS = (5, 10, 15, 30, 60)
+
+DEFAULT_BAR_ROTATE_VIEWS = [
+    {"id": "schedule", "enabled": True},
+    {"id": "system", "enabled": True},
+    {"id": "battery", "enabled": True},
+    {"id": "weather", "enabled": True},
+    {"id": "quota", "enabled": True},
+    {"id": "ai", "enabled": False},
+]
+
+
+def normalize_auto_rotate_views(raw) -> list[dict]:
+    """规范化任务栏自动切换视图列表：保留合法顺序、兼容旧名并自动补齐缺失视图。"""
+    default_enabled = {item["id"]: bool(item["enabled"]) for item in DEFAULT_BAR_ROTATE_VIEWS}
+    if not isinstance(raw, list):
+        return copy.deepcopy(DEFAULT_BAR_ROTATE_VIEWS)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, str):
+            vid = item.strip()
+            enabled = True
+        elif isinstance(item, dict):
+            vid = str(item.get("id", "") or "").strip()
+            enabled = bool(item.get("enabled", True))
+        else:
+            continue
+        if vid == "tiles":
+            vid = "quota"
+        if vid not in default_enabled or vid in seen:
+            continue
+        seen.add(vid)
+        out.append({"id": vid, "enabled": enabled})
+    for def_item in DEFAULT_BAR_ROTATE_VIEWS:
+        if def_item["id"] not in seen:
+            out.append({"id": def_item["id"], "enabled": bool(def_item["enabled"])})
+            seen.add(def_item["id"])
+    return out
+
+
+def resolve_next_rotate_view(
+    current_view: str,
+    available_views: list[str] | tuple[str, ...],
+    rotate_views,
+) -> str | None:
+    """按用户自定义的轮播顺序与勾选状态，计算下一次自动切换的目标视图 ID。
+
+    - 自动跳过当前无数据或不可用的视图；
+    - 无可用参与视图、或仅剩当前视图本身时返回 None（不执行无意义切换）；
+    - 若当前视图不在参与队列中且队列非空，则切入队列首个可用视图。
+    """
+    avail_set = {str(v) for v in (available_views or []) if v}
+    if not avail_set:
+        return None
+    norm_views = normalize_auto_rotate_views(rotate_views)
+    active_queue = [
+        item["id"]
+        for item in norm_views
+        if item.get("enabled", True) and item["id"] in avail_set
+    ]
+    if not active_queue:
+        return None
+    cur = str(current_view or "")
+    if len(active_queue) == 1:
+        return None if active_queue[0] == cur else active_queue[0]
+    if cur in active_queue:
+        idx = active_queue.index(cur)
+        return active_queue[(idx + 1) % len(active_queue)]
+    return active_queue[0]
 
 
 DEFAULT_CONFIG = {
@@ -147,14 +342,26 @@ DEFAULT_CONFIG = {
         "displayMode": "full",  # "full"=标准全量长条 / "capsule"=微型双列胶囊模式
         "capsuleLeft": "weather",   # "weather" / "cpu" / "ram" / "quota" / "net" / "dev"
         "capsuleRight": "cpu",      # "cpu" / "ram" / "weather" / "quota" / "net" / "dev"
+        "showAiDockOnBar": True,    # 是否在任务栏常驻条右侧展示可点击的真实 AI 图标栏
+        "autoRotate": False,        # 是否开启任务栏视图自动切换
+        "autoRotateSec": AUTO_ROTATE_DEFAULT_SEC,  # 自动切换间隔（秒，3~300）
+        "autoRotatePauseOnHover": True,            # 鼠标悬停在任务栏条上时是否暂停切换
+        "autoRotateViews": copy.deepcopy(DEFAULT_BAR_ROTATE_VIEWS),  # 参与自动切换的视图顺序与开关
     },
     "sources": {
         "quota": {"enabled": True, "intervalSec": 600},
         "system": {"enabled": True, "intervalSec": 2},
+        "battery": {
+            "enabled": True,
+            "intervalSec": 30,
+            "lowBatteryThreshold": 20,
+            "ignoreKeywords": "",
+        },
         "weather": {"enabled": True, "intervalSec": 900, "city": ""},
         "dev": {"enabled": True, "intervalSec": 5, "repoPath": ""},
     },
     "panelCards": copy.deepcopy(DEFAULT_PANEL_CARDS),
+    "aiLinks": copy.deepcopy(DEFAULT_AI_LINKS),
 }
 
 
@@ -242,13 +449,23 @@ def load_config() -> dict:
         style["fontFamily"] = "Microsoft YaHei UI"
     if style.get("barView") == "tiles":
         style["barView"] = "quota"
+    elif style.get("barView") not in BAR_VIEW_IDS:
+        style["barView"] = "schedule"
     if style.get("displayMode") not in ("full", "capsule"):
         style["displayMode"] = "full"
-    valid_slots = ("weather", "cpu", "ram", "quota", "net", "dev")
+    valid_slots = ("weather", "cpu", "ram", "battery", "quota", "net", "dev")
     if style.get("capsuleLeft") not in valid_slots:
         style["capsuleLeft"] = "weather"
     if style.get("capsuleRight") not in valid_slots:
-        style["capsuleRight"] = "cpu" 
+        style["capsuleRight"] = "cpu"
+    style["autoRotate"] = bool(style.get("autoRotate", False))
+    try:
+        rot_sec = int(style.get("autoRotateSec", AUTO_ROTATE_DEFAULT_SEC))
+    except (TypeError, ValueError):
+        rot_sec = AUTO_ROTATE_DEFAULT_SEC
+    style["autoRotateSec"] = max(AUTO_ROTATE_MIN_SEC, min(AUTO_ROTATE_MAX_SEC, rot_sec))
+    style["autoRotatePauseOnHover"] = bool(style.get("autoRotatePauseOnHover", True))
+    style["autoRotateViews"] = normalize_auto_rotate_views(style.get("autoRotateViews"))
 
     if isinstance(data.get("sources"), dict):
         for s_id, s_val in data["sources"].items():
@@ -291,6 +508,9 @@ def load_config() -> dict:
                 loaded_cards.append(copy.deepcopy(def_item))
                 seen_ids.add(def_item["id"])
         cfg["panelCards"] = loaded_cards
+
+    if isinstance(data.get("aiLinks"), list):
+        cfg["aiLinks"] = normalize_ai_links(data["aiLinks"])
 
     if needs_migration and CONFIG_FILE.exists():
         try:

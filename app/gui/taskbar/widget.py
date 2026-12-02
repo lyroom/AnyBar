@@ -8,10 +8,11 @@ import math
 import os
 import time
 
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPainterPath
 from PySide6.QtWidgets import QWidget
 
+from app.core import ai_icons
 from app.core import config as config_mod
 from app.core import tiles
 from app.core.logger import get_logger
@@ -21,6 +22,8 @@ from app.styles import theme, tokens
 
 from .menu_builder import BarContextMenuBuilder, compute_menu_popup_pos, resolve_menu_popup_pos
 from .views import (
+    VIEW_AI,
+    VIEW_BATTERY,
     VIEW_LABELS,
     VIEW_QUOTA,
     VIEW_SCHEDULE,
@@ -29,6 +32,7 @@ from .views import (
     BarViewRegistry,
     build_default_view_registry,
 )
+from .views.ai_view import active_ai_links, ai_dock_metrics, paint_ai_dock
 from .views.capsule_view import CapsuleViewRenderer
 from .views.schedule_view import paint_focus_ring, paint_scrolling_row2, paint_spectrum
 from .views.shared_painters import (
@@ -78,6 +82,7 @@ class BarWidget(QWidget):
     """任务栏常驻自绘控件：管理状态、帧调度与 DWM 防冻结，渲染全部委托给视图策略注册表。"""
 
     request_settings = Signal()
+    request_settings_page = Signal(int)
     request_quit = Signal()
     request_edit_todos = Signal()
     request_refresh = Signal()
@@ -86,6 +91,7 @@ class BarWidget(QWidget):
     paint_stalled = Signal()
     content_width_changed = Signal(int)
     theme_mode_changed = Signal(str)
+    ai_link_opened = Signal(str)
 
     def __init__(self, cfg: dict, parent=None, view_registry: BarViewRegistry | None = None):
         super().__init__(parent)
@@ -96,6 +102,9 @@ class BarWidget(QWidget):
         self._paused = False
         self._hover = False
         self._hover_progress = 0.0
+        self._menu_open = False
+        self._panel_visible = False
+        self._animations_suspended = False
         self._compact = False
         self._capsule_collapsed = cfg.get("style", {}).get("displayMode") == "capsule"
         self._offset = 0.0
@@ -134,6 +143,8 @@ class BarWidget(QWidget):
         self._ring_targets: dict[str, float] = {}
         self._quota_state = None
         self._source_tiles: dict[str, list[dict]] = {}
+        self._ai_hitboxes: list[tuple[QRectF, dict]] = []
+        self._hovered_ai_idx: int = -1
 
         self._cached_row1_w = 0
         self._cached_row2_w = 0
@@ -167,11 +178,21 @@ class BarWidget(QWidget):
         self._glow_timer.setInterval(33)
         self._glow_timer.timeout.connect(self._on_glow_tick)
 
+        self._auto_rotate_timer = QTimer(self)
+        self._auto_rotate_timer.setSingleShot(True)
+        self._auto_rotate_timer.timeout.connect(self._on_auto_rotate_timeout)
+
+        self.setMouseTracking(True)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_menu)
 
+        self._ai_icon_svc = ai_icons.get_ai_icon_service()
+        self._ai_icon_svc.icon_ready.connect(self._on_ai_icon_ready)
+        self._prefetch_ai_icons()
+
         self.apply_style()
         self.refresh_content()
+        self._sync_auto_rotate_timer(reset=True)
 
     # ── 状态与数据源注入 ──────────────────────────────────────────────────────
 
@@ -191,6 +212,11 @@ class BarWidget(QWidget):
                     float(q.get("ratio") if q.get("ratio") is not None else q.get("frac", 1.0)) <= 0.20
                     for q in self.current_tiles()
                 )
+            elif self.is_battery_view():
+                self._cached_has_urgent = any(
+                    bool(q.get("low_battery", False))
+                    for q in self.current_tiles()
+                )
             else:
                 self._cached_has_urgent = False
         return bool(self._cached_has_urgent)
@@ -198,21 +224,70 @@ class BarWidget(QWidget):
     def set_config(self, cfg: dict) -> None:
         self._invalidate_view_cache()
         self._cfg = cfg
+        self._prefetch_ai_icons()
         self.apply_style()
         self.refresh_content()
+        self._sync_auto_rotate_timer(reset=True)
+
+    def _prefetch_ai_icons(self) -> None:
+        links = active_ai_links(self._cfg)
+        if links:
+            self._ai_icon_svc.ensure_links(links)
+
+    def _on_ai_icon_ready(self, _url: str) -> None:
+        self.update()
+        self._swp_frame(time.monotonic())
+
+    def is_ai_view(self) -> bool:
+        return self.current_view() == VIEW_AI
+
+    def show_ai_dock_inline(self) -> bool:
+        """是否在当前常驻条右侧内联展示可点击的真实 AI 图标坞。"""
+        if self._compact or (self.is_capsule_mode() and getattr(self, "_capsule_collapsed", False)):
+            return False
+        if self.is_ai_view():
+            return False
+        if not bool(self._cfg.get("style", {}).get("showAiDockOnBar", True)):
+            return False
+        return bool(active_ai_links(self._cfg))
+
+    def _inline_ai_dock_width(self, h: float | None = None, dpr: float | None = None) -> int:
+        if not self.show_ai_dock_inline():
+            return 0
+        links = active_ai_links(self._cfg)
+        if not links:
+            return 0
+        scale = float(dpr if dpr is not None else (self._scale or 1.0))
+        bar_h = float(h if h is not None else self._effective_bar_height())
+        m = ai_dock_metrics(len(links), bar_h, scale, with_divider=True)
+        return int(math.ceil(m["total_w"]))
+
+    def _inline_ai_dock_min_main(self, dpr: float | None = None) -> int:
+        scale = max(1.0, float(dpr if dpr is not None else (self._scale or 1.0)))
+        return int(72 * scale)
+
+    def _main_content_width(self, total_w: int | None = None) -> int:
+        w = int(self.width() if total_w is None else total_w)
+        dock_w = self._inline_ai_dock_width()
+        min_main = self._inline_ai_dock_min_main()
+        if dock_w > 0 and w - dock_w >= min_main:
+            return w - dock_w
+        return w
 
     def set_quota_state(self, state) -> None:
         self._invalidate_view_cache()
         self._quota_state = state
         self._urgent_pulse_until = time.monotonic() + 3.0
         self.refresh_content()
+        self._sync_auto_rotate_timer(reset=False)
 
     def set_source_tiles(self, source_id: str, tile_list: list[dict]) -> None:
         self._invalidate_view_cache()
         self._source_tiles[source_id] = list(tile_list or [])
-        if self.is_tiles_view() or self.is_weather_view():
+        if self.is_tiles_view() or self.is_weather_view() or self.is_capsule_mode():
             self.refresh_content()
             self.content_width_changed.emit(self.desired_width())
+        self._sync_auto_rotate_timer(reset=False)
 
     def set_taskbar_color(self, rgb) -> None:
         if rgb and rgb != self._tb_color:
@@ -225,6 +300,19 @@ class BarWidget(QWidget):
             if h:
                 self._hover_sheen = -0.35
             self.update()
+            self._sync_auto_rotate_timer(reset=not h)
+
+    def set_menu_open(self, is_open: bool) -> None:
+        flag = bool(is_open)
+        if flag != self._menu_open:
+            self._menu_open = flag
+            self._sync_auto_rotate_timer(reset=not flag)
+
+    def set_panel_visible(self, visible: bool) -> None:
+        flag = bool(visible)
+        if flag != self._panel_visible:
+            self._panel_visible = flag
+            self._sync_auto_rotate_timer(reset=not flag)
 
     def is_capsule_mode(self) -> bool:
         return self._cfg.get("style", {}).get("displayMode") == "capsule"
@@ -241,14 +329,18 @@ class BarWidget(QWidget):
             self.update()
             self._swp_frame(time.monotonic())
             self.content_width_changed.emit(self.desired_width())
+            self._sync_auto_rotate_timer(reset=not self._capsule_collapsed)
 
     def suspend_animations(self) -> None:
+        self._animations_suspended = True
         if self._tick_timer.isActive():
             self._tick_timer.stop()
         if self._glow_timer.isActive():
             self._glow_timer.stop()
+        self._sync_auto_rotate_timer(reset=False)
 
     def resume_animations(self) -> None:
+        self._animations_suspended = False
         self._last_ts = None
         self._last_paint_mono = time.monotonic()
         self._paint_stall = 0
@@ -257,6 +349,18 @@ class BarWidget(QWidget):
             self._tick_timer.start()
         self._update_glow()
         self.update()
+        self._sync_auto_rotate_timer(reset=True)
+
+    def stop_timers(self) -> None:
+        for timer in (
+            self._tick_timer,
+            self._minute_timer,
+            self._focus_timer,
+            self._glow_timer,
+            self._auto_rotate_timer,
+        ):
+            if timer.isActive():
+                timer.stop()
 
     def toggle_pause(self) -> bool:
         self._paused = not self._paused
@@ -278,12 +382,14 @@ class BarWidget(QWidget):
             self._focus_until = time.monotonic() + minutes * 60
             self._focus_timer.start()
         self.refresh_content()
+        self._sync_auto_rotate_timer(reset=not bool(self._focus_until))
 
     def _on_focus_tick(self) -> None:
         if self._focus_until and time.monotonic() >= self._focus_until:
             self._focus_until = 0.0
             self._focus_timer.stop()
             self.refresh_content()
+            self._sync_auto_rotate_timer(reset=True)
             return
         new_row1, new_row2 = self.current_texts()
         if (new_row1, new_row2) == (self._row1, self._row2):
@@ -458,13 +564,16 @@ class BarWidget(QWidget):
         return result
 
     def is_tiles_view(self) -> bool:
-        return self.current_view() in (VIEW_SYSTEM, VIEW_QUOTA)
+        return self.current_view() in (VIEW_SYSTEM, VIEW_BATTERY, VIEW_QUOTA)
 
     def is_quota_view(self) -> bool:
         return self.current_view() == VIEW_QUOTA
 
     def is_system_view(self) -> bool:
         return self.current_view() == VIEW_SYSTEM
+
+    def is_battery_view(self) -> bool:
+        return self.current_view() == VIEW_BATTERY
 
     def is_weather_view(self) -> bool:
         return self.current_view() == VIEW_WEATHER
@@ -473,13 +582,108 @@ class BarWidget(QWidget):
         mode = self.current_view()
         if mode == VIEW_SYSTEM:
             return list(self._source_tiles.get("system", []))[:3]
+        if mode == VIEW_BATTERY:
+            return list(self._source_tiles.get("battery", []))[:4]
         if mode == VIEW_QUOTA:
             return self._valid_quotas()[:4]
         if mode == VIEW_WEATHER:
             return list(self._source_tiles.get("weather", []))[:3]
         return []
 
-    def toggle_view(self, target_view: str | None = None) -> None:
+    def auto_rotate_enabled(self) -> bool:
+        return bool(self._cfg.get("style", {}).get("autoRotate", False))
+
+    def auto_rotate_interval_sec(self) -> int:
+        raw = self._cfg.get("style", {}).get("autoRotateSec", config_mod.AUTO_ROTATE_DEFAULT_SEC)
+        try:
+            sec = int(raw)
+        except (TypeError, ValueError):
+            sec = config_mod.AUTO_ROTATE_DEFAULT_SEC
+        return max(config_mod.AUTO_ROTATE_MIN_SEC, min(config_mod.AUTO_ROTATE_MAX_SEC, sec))
+
+    def auto_rotate_pause_on_hover(self) -> bool:
+        return bool(self._cfg.get("style", {}).get("autoRotatePauseOnHover", True))
+
+    def auto_rotate_views_config(self) -> list[dict]:
+        style = self._cfg.setdefault("style", {})
+        norm = config_mod.normalize_auto_rotate_views(style.get("autoRotateViews"))
+        style["autoRotateViews"] = norm
+        return norm
+
+    def _next_auto_rotate_view(self) -> str | None:
+        return config_mod.resolve_next_rotate_view(
+            self.current_view(),
+            self.available_views(),
+            self.auto_rotate_views_config(),
+        )
+
+    def _can_auto_rotate(self) -> bool:
+        if not self.auto_rotate_enabled():
+            return False
+        if self._animations_suspended:
+            return False
+        if self._compact or (self.is_capsule_mode() and getattr(self, "_capsule_collapsed", False)):
+            return False
+        if self._focus_until and time.monotonic() < self._focus_until:
+            return False
+        if self._menu_open or self._panel_visible:
+            return False
+        if self.auto_rotate_pause_on_hover() and self._hover:
+            return False
+        return self._next_auto_rotate_view() is not None
+
+    def _sync_auto_rotate_timer(self, reset: bool = False) -> None:
+        timer = getattr(self, "_auto_rotate_timer", None)
+        if timer is None:
+            return
+        if not self._can_auto_rotate():
+            if timer.isActive():
+                timer.stop()
+            return
+        interval_ms = self.auto_rotate_interval_sec() * 1000
+        if reset or not timer.isActive() or timer.interval() != interval_ms:
+            timer.start(interval_ms)
+
+    def _on_auto_rotate_timeout(self) -> None:
+        if not self._can_auto_rotate():
+            self._sync_auto_rotate_timer(reset=False)
+            return
+        next_view = self._next_auto_rotate_view()
+        if next_view and next_view != self.current_view():
+            self.toggle_view(target_view=next_view, persist=False)
+        else:
+            self._sync_auto_rotate_timer(reset=True)
+
+    def set_auto_rotate_enabled(self, enabled: bool) -> None:
+        self._cfg.setdefault("style", {})["autoRotate"] = bool(enabled)
+        config_mod.save_config(self._cfg)
+        self._sync_auto_rotate_timer(reset=True)
+
+    def set_auto_rotate_interval(self, sec: int) -> None:
+        clamped = max(config_mod.AUTO_ROTATE_MIN_SEC, min(config_mod.AUTO_ROTATE_MAX_SEC, int(sec)))
+        self._cfg.setdefault("style", {})["autoRotateSec"] = clamped
+        config_mod.save_config(self._cfg)
+        self._sync_auto_rotate_timer(reset=True)
+
+    def set_auto_rotate_pause_on_hover(self, enabled: bool) -> None:
+        self._cfg.setdefault("style", {})["autoRotatePauseOnHover"] = bool(enabled)
+        config_mod.save_config(self._cfg)
+        self._sync_auto_rotate_timer(reset=True)
+
+    def set_auto_rotate_view_enabled(self, view_id: str, enabled: bool) -> None:
+        items = self.auto_rotate_views_config()
+        changed = False
+        for item in items:
+            if item["id"] == view_id:
+                item["enabled"] = bool(enabled)
+                changed = True
+                break
+        if changed:
+            self._cfg.setdefault("style", {})["autoRotateViews"] = items
+            config_mod.save_config(self._cfg)
+            self._sync_auto_rotate_timer(reset=True)
+
+    def toggle_view(self, target_view: str | None = None, persist: bool = True) -> None:
         self._invalidate_view_cache()
         avail = self.available_views()
         if not avail:
@@ -501,10 +705,12 @@ class BarWidget(QWidget):
         self._urgent_pulse_until = time.monotonic() + 3.0
         for k in list(self._ring_display.keys()):
             self._ring_display[k] = 0.06
-        config_mod.save_config(self._cfg)
+        if persist:
+            config_mod.save_config(self._cfg)
         new_w = self.desired_width()
         self.content_width_changed.emit(new_w)
         self.refresh_content()
+        self._sync_auto_rotate_timer(reset=True)
 
     @staticmethod
     def _tile_display_value(q: dict, is_sys: bool) -> str:
@@ -532,7 +738,11 @@ class BarWidget(QWidget):
             return int(128 * dpr)
         h = float(self._effective_bar_height())
         strat = self._view_registry.get(self.current_view()) or self._view_registry.get(VIEW_SCHEDULE)
-        return strat.desired_width(self, h, dpr)
+        base_w = strat.desired_width(self, h, dpr)
+        dock_w = self._inline_ai_dock_width(h=h, dpr=dpr)
+        if dock_w > 0:
+            base_w = max(base_w, self._inline_ai_dock_min_main(dpr=dpr))
+        return base_w + dock_w
 
     def refresh_content(self) -> None:
         new_row1, new_row2 = self.current_texts()
@@ -643,8 +853,8 @@ class BarWidget(QWidget):
                     self._ring_display[k] = tgt
                     animating = True
 
-        if not (self._paused or self.is_tiles_view() or self.is_weather_view()):
-            cur_w = self.width()
+        if not (self._paused or self.is_tiles_view() or self.is_weather_view() or self.is_ai_view()):
+            cur_w = self._main_content_width()
             h = float(self._effective_bar_height())
             if (cur_w, h) != getattr(self, "_cached_avail_sig", None):
                 self._sync_schedule_fonts(h)
@@ -707,13 +917,18 @@ class BarWidget(QWidget):
             self._paint_stall = 1
             top = self.window()
             wh = top.windowHandle() if top else None
+            mapped = self.testAttribute(Qt.WidgetAttribute.WA_Mapped)
+            top_mapped = top.testAttribute(Qt.WidgetAttribute.WA_Mapped) if top else None
             _tick_log(
                 "watchdog", lvl=1, stall=round(stall, 1),
                 vis=self.isVisible(), upd=self.updatesEnabled(),
-                mapped=self.testAttribute(Qt.WidgetAttribute.WA_Mapped),
+                mapped=mapped,
                 wvis=top.isVisible() if top else None,
                 exposed=wh.isExposed() if wh else None,
             )
+            if top is not None and top.isVisible() and (not mapped or not top_mapped):
+                top.setAttribute(Qt.WidgetAttribute.WA_Mapped, True)
+                self.setAttribute(Qt.WidgetAttribute.WA_Mapped, True)
             self.setUpdatesEnabled(False)
             self.setUpdatesEnabled(True)
             try:
@@ -760,12 +975,20 @@ class BarWidget(QWidget):
         r = self.rect()
 
         if self._compact or (self.is_capsule_mode() and getattr(self, "_capsule_collapsed", False)):
+            self._ai_hitboxes = []
             self._capsule_renderer.paint(self, painter, r)
             painter.end()
             return
 
         glass_rect = paint_liquid_glass_island(self, painter, r)
         strat = self._view_registry.get(self.current_view()) or self._view_registry.get(VIEW_SCHEDULE)
+
+        dock_w = self._inline_ai_dock_width(h=float(r.height()), dpr=self._scale)
+        min_main = self._inline_ai_dock_min_main(dpr=self._scale)
+        show_inline_dock = dock_w > 0 and r.width() - dock_w >= min_main
+        content_r = QRect(r.x(), r.y(), r.width() - dock_w, r.height()) if show_inline_dock else r
+        if not self.is_ai_view() and not show_inline_dock:
+            self._ai_hitboxes = []
 
         if self._view_anim_progress < 0.999:
             ease = motion.ease_out_cubic(self._view_anim_progress)
@@ -776,17 +999,74 @@ class BarWidget(QWidget):
             painter.setClipPath(clip_path)
             painter.setOpacity(0.25 + 0.75 * ease)
             painter.translate(0.0, (1.0 - ease) * 4.5 * self._scale)
-            strat.paint(self, painter, r)
+            strat.paint(self, painter, content_r)
             painter.restore()
-            painter.end()
-            return
+        else:
+            strat.paint(self, painter, content_r)
 
-        strat.paint(self, painter, r)
+        if show_inline_dock:
+            dock_r = QRect(r.x() + content_r.width(), r.y(), dock_w, r.height())
+            self._ai_hitboxes = paint_ai_dock(
+                painter,
+                dock_r,
+                active_ai_links(self._cfg),
+                dark=theme.is_system_dark(),
+                scale=self._scale,
+                hovered_idx=self._hovered_ai_idx,
+                with_divider=True,
+            )
+
         painter.end()
 
     # ── 鼠标交互与右键菜单（委托 BarContextMenuBuilder） ───────────────────────
 
+    def _hit_test_ai_index(self, pos: QPointF | QPoint) -> int:
+        pt = QPointF(pos)
+        for idx, (rect, _link) in enumerate(self._ai_hitboxes):
+            if rect.contains(pt):
+                return idx
+        return -1
+
+    def _open_ai_link(self, url: str) -> bool:
+        clean = config_mod.normalize_ai_url(url)
+        if not clean:
+            return False
+        ok = bool(QDesktopServices.openUrl(QUrl(clean)))
+        self.ai_link_opened.emit(clean)
+        return ok
+
+    def mouseMoveEvent(self, event) -> None:
+        idx = self._hit_test_ai_index(event.position())
+        if idx != self._hovered_ai_idx:
+            self._hovered_ai_idx = idx
+            if idx >= 0 and idx < len(self._ai_hitboxes):
+                link = self._ai_hitboxes[idx][1]
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.setToolTip(f"{link.get('name', '')} · 点击直接打开\n{link.get('url', '')}")
+            else:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+                self.setToolTip("")
+            self.update()
+            self._swp_frame(time.monotonic())
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if self._hovered_ai_idx != -1:
+            self._hovered_ai_idx = -1
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.setToolTip("")
+            self.update()
+            self._swp_frame(time.monotonic())
+        super().leaveEvent(event)
+
     def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            idx = self._hit_test_ai_index(event.position())
+            if idx >= 0 and idx < len(self._ai_hitboxes):
+                link = self._ai_hitboxes[idx][1]
+                self._open_ai_link(str(link.get("url", "")))
+                event.accept()
+                return
         if event.button() == Qt.MouseButton.MiddleButton:
             self._try_toggle_view()
             event.accept()
@@ -795,6 +1075,9 @@ class BarWidget(QWidget):
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._hit_test_ai_index(event.position()) >= 0:
+                event.accept()
+                return
             self._try_toggle_view()
             event.accept()
             return

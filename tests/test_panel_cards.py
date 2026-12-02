@@ -74,7 +74,7 @@ class TestSettingsDialogPanelCards:
         assert dlg._seg.count() == 6
         assert dlg._seg._items[2] == "任务栏条"
         assert dlg._seg._items[3] == "界面与浮窗"
-        assert len(dlg._panel_card_items) == 6
+        assert len(dlg._panel_card_items) == len(config.DEFAULT_PANEL_CARDS)
 
         # 测试上移与下移
         first_id = dlg._panel_card_items[0]["id"]
@@ -515,4 +515,182 @@ def test_hide_when_already_hidden_does_not_create_anim(qapp):
     panel.hide()
     assert panel._hide_anim is None
     assert not panel._hiding
+
+
+class TestAiLinksCard:
+    def test_ai_links_card_renders_and_opens_urls(self, qapp, monkeypatch):
+        from app.gui.hover_panel.cards import ai_links_card
+
+        opened: list[str] = []
+        monkeypatch.setattr(ai_links_card, "open_ai_url", lambda url: opened.append(url) or True)
+
+        cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+        cfg["panelCards"] = [{"id": "ai_links", "enabled": True}]
+        panel = HoverPanel()
+        panel._cfg = cfg
+        panel._build_shell()
+        panel._render()
+
+        assert panel._ai_links_card is not None
+        assert len(panel._ai_link_tiles) == len(config.DEFAULT_AI_LINKS)
+
+        # 单击第一个瓷砖（Google AI Studio）
+        panel._ai_link_tiles[0].clicked.emit()
+        assert opened == ["https://aistudio.google.com/"]
+
+        # 点击「一键全开」依次打开全部已启用 AI 网页
+        opened.clear()
+        btn = panel._ai_links_card_ctrl.open_all_btn
+        assert btn is not None
+        btn.click()
+        assert opened == [item["url"] for item in config.DEFAULT_AI_LINKS]
+
+    def test_ai_links_card_respects_disabled_card_and_disabled_items(self, qapp):
+        cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+        cfg["panelCards"] = [{"id": "ai_links", "enabled": False}]
+        panel = HoverPanel()
+        panel._cfg = cfg
+        panel._build_shell()
+        panel._render()
+        assert panel._ai_links_card is None
+
+        # 启用卡片但仅开启 2 个站点
+        cfg["panelCards"] = [{"id": "ai_links", "enabled": True}]
+        for idx, item in enumerate(cfg["aiLinks"]):
+            item["enabled"] = idx in (0, 2)
+        panel._render()
+        assert panel._ai_links_card is not None
+        assert [t.link_data["id"] for t in panel._ai_link_tiles] == ["aistudio", "deepseek"]
+
+    def test_settings_dialog_manages_ai_links(self, qapp):
+        cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+        dlg = SettingsDialog(None, cfg)
+        ap = dlg._appearance_page
+        assert len(ap.ai_link_rows) == len(config.DEFAULT_AI_LINKS)
+
+        # 新增一条自定义 AI 网页并关闭第一项
+        ap.ai_link_rows[0]["enabled"].setChecked(False)
+        entry = ap.add_ai_link_row()
+        entry["name"].setText("ChatGPT")
+        entry["url"].setText("chatgpt.com")
+        dlg._collect_config()
+
+        collected = dlg._cfg["aiLinks"]
+        assert collected[0]["enabled"] is False
+        assert collected[-1]["name"] == "ChatGPT"
+        assert collected[-1]["url"] == "https://chatgpt.com"
+
+        # 恢复默认列表
+        ap.reset_ai_links_to_default()
+        dlg._collect_config()
+        assert [x["id"] for x in dlg._cfg["aiLinks"]] == [x["id"] for x in config.DEFAULT_AI_LINKS]
+        dlg.deleteLater()
+
+    def test_bar_inline_ai_dock_paint_and_click(self, qapp, monkeypatch):
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QMouseEvent, QPixmap, QPainter
+        from app.gui.taskbar.widget import BarWidget
+        from app.gui.taskbar.views import VIEW_AI
+
+        opened: list[str] = []
+        cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+        cfg["style"]["showAiDockOnBar"] = True
+        bar = BarWidget(cfg)
+        monkeypatch.setattr(bar, "_open_ai_link", lambda url: opened.append(url) or True)
+
+        # 内联 AI 图标坞开启时宽度应大于关闭时
+        w_with_dock = bar.desired_width()
+        cfg["style"]["showAiDockOnBar"] = False
+        w_without_dock = bar.desired_width()
+        assert w_with_dock > w_without_dock
+
+        # 开启后离屏绘制，验证生成全部 AI 图标点击热区且左键单击可直达
+        cfg["style"]["showAiDockOnBar"] = True
+        bar.resize(max(w_with_dock, 560), 48)
+        pm = QPixmap(bar.size())
+        pm.fill(Qt.GlobalColor.transparent)
+        bar.render(pm)
+        assert len(bar._ai_hitboxes) == len(config.DEFAULT_AI_LINKS)
+
+        first_rect, first_link = bar._ai_hitboxes[0]
+        center = first_rect.center()
+        ev = QMouseEvent(
+            QMouseEvent.Type.MouseButtonPress,
+            center,
+            center,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        bar.mousePressEvent(ev)
+        assert opened == [first_link["url"]]
+
+        # 切换到纯 AI 快捷视图也可用并正确绘制
+        assert VIEW_AI in bar.available_views()
+        bar.toggle_view(target_view=VIEW_AI)
+        assert bar.is_ai_view() is True
+        assert bar.show_ai_dock_inline() is False
+
+    def test_single_quota_tile_keeps_inline_ai_dock_visible(self, qapp):
+        """回归验证：仅 1 个算力套餐（如 GLM 84%）时，按 desired_width() 绘制仍须保留右侧内联 AI 图标坞。"""
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QPixmap
+        from app.gui.taskbar.widget import BarWidget
+        from app.gui.taskbar.views import VIEW_QUOTA
+
+        cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+        cfg["quotas"] = [{"name": "GLM", "used": 84, "limit": 100, "unit": "%"}]
+        cfg["style"]["barView"] = VIEW_QUOTA
+        cfg["style"]["showAiDockOnBar"] = True
+        bar = BarWidget(cfg)
+        assert bar.current_view() == VIEW_QUOTA
+        assert bar.show_ai_dock_inline() is True
+
+        w = bar.desired_width()
+        h = max(44, int(round(44 * bar._scale)))
+        bar.resize(w, h)
+        pm = QPixmap(w, h)
+        pm.fill(Qt.GlobalColor.transparent)
+        bar.render(pm)
+        assert len(bar._ai_hitboxes) == len(config.DEFAULT_AI_LINKS)
+
+    def test_ai_dock_renders_all_counts_across_dpis(self, qapp):
+        import math
+        from PySide6.QtCore import QRect, Qt
+        from PySide6.QtGui import QPainter, QPixmap
+        from app.gui.taskbar.views.ai_view import ai_dock_metrics, paint_ai_dock
+
+        for scale in (1.0, 1.25, 1.5, 1.75, 2.0):
+            bar_h = int(round(44 * scale))
+            for count in range(1, 7):
+                links = copy.deepcopy(config.DEFAULT_AI_LINKS[:count])
+                m = ai_dock_metrics(count, float(bar_h), scale, with_divider=True)
+                dock_w = int(math.ceil(m["total_w"]))
+                pm = QPixmap(dock_w, bar_h)
+                pm.fill(Qt.GlobalColor.transparent)
+                p = QPainter(pm)
+                hitboxes = paint_ai_dock(p, QRect(0, 0, dock_w, bar_h), links, dark=False, scale=scale, with_divider=True)
+                p.end()
+                assert len(hitboxes) == count, f"scale={scale}, count={count} 仅绘制了 {len(hitboxes)} 个图标"
+
+    def test_custom_ai_icon_import_and_resolve(self, tmp_path, monkeypatch):
+        from PIL import Image
+        from app.core import ai_icons
+        from app.styles import ai_icon_cache
+
+        monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+        src_img = tmp_path / "my_logo.png"
+        Image.new("RGBA", (64, 64), (37, 99, 235, 255)).save(src_img)
+
+        imported = ai_icons.import_custom_icon(str(src_img), link_id="my_ai")
+        assert imported
+        link = {"id": "my_ai", "name": "MyAI", "url": "https://example.com/", "iconPath": imported}
+        resolved = ai_icons.resolve_icon_file(link)
+        assert resolved is not None and resolved.exists()
+
+        ai_icon_cache.clear_cache()
+        pm = ai_icon_cache.load_ai_pixmap(link, 32)
+        assert pm is not None and not pm.isNull()
+
+
 

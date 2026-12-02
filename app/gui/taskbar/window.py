@@ -121,6 +121,7 @@ class TaskbarWindow(QWidget):
         self._bar.paint_stalled.connect(self._recover_paint)
         self._bar.request_refresh.connect(self._on_user_request_refresh)
         self._bar.theme_mode_changed.connect(self._on_theme_mode_changed)
+        self._bar.ai_link_opened.connect(self._on_ai_link_opened)
         self._panel.todo_toggled.connect(self._recv_panel_toggle)
         self._panel.todo_added.connect(self._recv_panel_add_todo)
         self._panel.todos_cleared.connect(self._recv_panel_clear_done)
@@ -346,6 +347,7 @@ class TaskbarWindow(QWidget):
         self.setGeometry(x_phys, y_phys, final_w_phys, final_h_phys)
         if self._embedded:
             win32_utils.invalidate_taskbar(taskbar)
+            self._ensure_mapped()
         else:
             win32_utils.set_topmost_flag(hwnd)
         _rp_log("MOVE", x=x_phys, y=y_phys, w=final_w_phys, h=final_h_phys, vis=self.isVisible())
@@ -395,10 +397,33 @@ class TaskbarWindow(QWidget):
             self._embedded = True
             win32_utils.set_topmost_flag_child(host)
             self.setGeometry(r[0], r[1], r[2] - r[0], r[3] - r[1])
+            self._ensure_mapped(force_paint=True)
+            QTimer.singleShot(0, self._flush_first_frame)
+            QTimer.singleShot(150, self._flush_first_frame)
+            QTimer.singleShot(350, self._flush_first_frame)
             _rp_log("embed", host=host, pos=(r[0], r[1]),
                     host_at=(-tb_r[0], -tb_r[1]), size=(sw, sh))
         except OSError as e:
             _rp_log("embederr", err=repr(e)[:120])
+
+    def _flush_first_frame(self):
+        """事件循环启动并 expose 后补一次强制首帧绘制与 DWM 重合成，确保分层窗立即可见且可命中。"""
+        self._ensure_mapped(force_paint=True)
+
+    def _ensure_mapped(self, force_paint: bool = False):
+        """修复 Qt 6 在 SetParent 挂入宿主窗口后误清 WA_Mapped 或首帧未提交像素的问题。"""
+        if not self.isVisible():
+            return
+        need_fix = (
+            not self.testAttribute(Qt.WidgetAttribute.WA_Mapped)
+            or not self._bar.testAttribute(Qt.WidgetAttribute.WA_Mapped)
+        )
+        if need_fix:
+            self.setAttribute(Qt.WidgetAttribute.WA_Mapped, True)
+            self._bar.setAttribute(Qt.WidgetAttribute.WA_Mapped, True)
+        if need_fix or force_paint:
+            self._bar.repaint()
+            self._bar._swp_frame(time.monotonic())
 
     def _prime_uia_blocking(self):
         result = []
@@ -505,17 +530,30 @@ class TaskbarWindow(QWidget):
         if new_hwnd and new_hwnd != self._hwnd:
             self._hwnd = new_hwnd
             self._try_embed_taskbar()
+        self._ensure_mapped(force_paint=True)
         self.reposition()
         _rp_log("recover", hwnd=self._hwnd)
 
+    def _show_panel(self):
+        self._bar.set_panel_visible(True)
+        self._panel.popup(self._cfg, self._anchor_rect())
+
+    def _on_ai_link_opened(self, _url: str):
+        self._panel.close_now()
+        self._bar.set_panel_visible(False)
+
     def _on_menu_open(self):
         self._menu_open = True
+        self._bar.set_menu_open(True)
         self._panel.close_now()
+        self._bar.set_panel_visible(False)
 
     def _on_menu_close(self):
         self._menu_open = False
+        self._bar.set_menu_open(False)
 
     def _on_panel_hidden(self):
+        self._bar.set_panel_visible(False)
         self._color_sample_ts = 0.0
         if self._bar.is_capsule_mode() and getattr(self, "_capsule_expanded", False):
             g_pos = QCursor.pos()
@@ -603,7 +641,7 @@ class TaskbarWindow(QWidget):
         self._expand_anim.start()
 
     def _open_edit_todos(self):
-        self._panel.popup(self._cfg, self._anchor_rect())
+        self._show_panel()
         if hasattr(self._panel, "_add_input") and self._panel._add_input.isVisible():
             self._panel._add_input.setFocus()
 
@@ -638,6 +676,8 @@ class TaskbarWindow(QWidget):
                       getattr(self, "_idle_gc_timer", None)):
             if timer is not None:
                 timer.stop()
+        if getattr(self, "_bar", None) is not None:
+            self._bar.stop_timers()
         if getattr(self, "_expand_anim", None) is not None:
             self._expand_anim.stop()
             self._expand_anim.deleteLater()
@@ -731,10 +771,10 @@ class TaskbarWindow(QWidget):
                 self._capsule_expanded = True
                 self._animate_capsule(expand=True)
             elif not self._menu_open and not self._panel.isVisible():
-                self._panel.popup(self._cfg, self._anchor_rect())
+                self._show_panel()
         else:
             if not self._menu_open and not self._panel.isVisible():
-                self._panel.popup(self._cfg, self._anchor_rect())
+                self._show_panel()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
@@ -789,7 +829,7 @@ class TaskbarWindow(QWidget):
                 self._bar.set_capsule_collapsed(True)
             else:
                 if not self._menu_open and not self._panel.isVisible():
-                    self._panel.popup(self._cfg, self._anchor_rect())
+                    self._show_panel()
             self.reposition(force=True)
 
         self._expand_anim.valueChanged.connect(_step)

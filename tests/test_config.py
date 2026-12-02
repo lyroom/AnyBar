@@ -522,7 +522,7 @@ class TestPanelCardsConfig:
         cards = cfg["panelCards"]
         assert isinstance(cards, list)
         card_ids = [c["id"] for c in cards]
-        assert card_ids == ["schedule", "todos", "system", "quotas", "weather", "dev"]
+        assert card_ids == ["schedule", "todos", "system", "battery", "quotas", "weather", "dev", "ai_links"]
         assert all(c["enabled"] is True for c in cards)
 
     def test_custom_order_and_enabled_preserved(self, tmp_path, monkeypatch):
@@ -540,14 +540,16 @@ class TestPanelCardsConfig:
         cfg = config.load_config()
         cards = cfg["panelCards"]
         card_ids = [c["id"] for c in cards]
-        # 前4个按照自定义顺序排布，且未包含的 weather 和 music 自动补齐在末尾
-        assert card_ids == ["system", "todos", "quotas", "schedule", "weather", "dev"]
+        # 前4个按照自定义顺序排布，且未包含的卡片自动补齐在末尾
+        assert card_ids == ["system", "todos", "quotas", "schedule", "battery", "weather", "dev", "ai_links"]
         assert cards[0]["enabled"] is True
         assert cards[1]["enabled"] is False
         assert cards[2]["enabled"] is True
         assert cards[3]["enabled"] is False
         assert cards[4]["enabled"] is True
         assert cards[5]["enabled"] is True
+        assert cards[6]["enabled"] is True
+        assert cards[7]["enabled"] is True
 
     def test_legacy_alias_migration(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
@@ -568,7 +570,7 @@ class TestPanelCardsConfig:
         assert card_ids[1] == "schedule"
         assert cards[1]["enabled"] is True
         # 补齐其它卡片
-        assert set(card_ids) == {"schedule", "todos", "system", "quotas", "weather", "dev"}
+        assert set(card_ids) == {"schedule", "todos", "system", "battery", "quotas", "weather", "dev", "ai_links"}
 
     def test_save_and_load_roundtrip(self, tmp_path, monkeypatch):
         monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
@@ -585,7 +587,42 @@ class TestPanelCardsConfig:
         assert loaded["panelCards"][1]["id"] == "system"
         assert loaded["panelCards"][1]["enabled"] is False
         # 补齐后其余卡片存在
-        assert len(loaded["panelCards"]) == 6
+        assert len(loaded["panelCards"]) == len(config.DEFAULT_PANEL_CARDS)
+
+
+class TestAiLinksConfig:
+    def test_default_ai_links_loaded(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
+        cfg = config.load_config()
+        links = cfg["aiLinks"]
+        ids = [x["id"] for x in links]
+        assert ids == ["aistudio", "gemini", "deepseek", "kimi", "doubao", "qianwen"]
+        assert all(x["url"].startswith("https://") for x in links)
+        assert all(x["enabled"] is True for x in links)
+
+    def test_normalize_ai_url_safety(self):
+        assert config.normalize_ai_url("https://aistudio.google.com/") == "https://aistudio.google.com/"
+        assert config.normalize_ai_url("chat.deepseek.com") == "https://chat.deepseek.com"
+        assert config.normalize_ai_url("javascript:alert(1)") == ""
+        assert config.normalize_ai_url("file:///C:/Windows/cmd.exe") == ""
+        assert config.normalize_ai_url("   ") == ""
+
+    def test_custom_ai_links_roundtrip_and_invalid_filtered(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+        monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
+        raw = [
+            {"id": "deepseek", "name": "DeepSeek", "url": "https://chat.deepseek.com/", "enabled": True},
+            {"id": "bad", "name": "Bad", "url": "javascript:void(0)", "enabled": True},
+            {"name": "ChatGPT", "url": "chatgpt.com", "enabled": False},
+        ]
+        tmp_path.joinpath("config.json").write_text(json.dumps({"aiLinks": raw}), encoding="utf-8")
+        cfg = config.load_config()
+        assert len(cfg["aiLinks"]) == 2
+        assert cfg["aiLinks"][0]["icon"] == "ai_deepseek"
+        assert cfg["aiLinks"][1]["name"] == "ChatGPT"
+        assert cfg["aiLinks"][1]["url"] == "https://chatgpt.com"
+        assert cfg["aiLinks"][1]["enabled"] is False
+        assert cfg["aiLinks"][1]["icon"] == "external"
 
 
 class TestDisplayMode:

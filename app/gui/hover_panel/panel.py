@@ -15,6 +15,8 @@ from app.platform import glass, win32_utils
 from app.styles import theme, tokens
 
 from .cards import (
+    AiLinksPanelCard,
+    BatteryPanelCard,
     DevPanelCard,
     PanelCardContext,
     QuotaPanelCard,
@@ -132,6 +134,10 @@ class HoverPanel(QWidget):
         return self._registry.get("system")  # type: ignore[return-value]
 
     @property
+    def _battery_card_ctrl(self) -> BatteryPanelCard:
+        return self._registry.get("battery")  # type: ignore[return-value]
+
+    @property
     def _weather_card_ctrl(self) -> WeatherPanelCard:
         return self._registry.get("weather")  # type: ignore[return-value]
 
@@ -142,6 +148,10 @@ class HoverPanel(QWidget):
     @property
     def _dev_card_ctrl(self) -> DevPanelCard:
         return self._registry.get("dev")  # type: ignore[return-value]
+
+    @property
+    def _ai_links_card_ctrl(self) -> AiLinksPanelCard:
+        return self._registry.get("ai_links")  # type: ignore[return-value]
 
     @property
     def _header(self):
@@ -188,6 +198,14 @@ class HoverPanel(QWidget):
         return self._system_card_ctrl.detail_labels
 
     @property
+    def _battery_card(self):
+        return self._battery_card_ctrl.card
+
+    @property
+    def _battery_rows(self):
+        return self._battery_card_ctrl.rows
+
+    @property
     def _weather_card(self):
         return self._weather_card_ctrl.card
 
@@ -206,6 +224,14 @@ class HoverPanel(QWidget):
     @property
     def _dev_widgets(self):
         return self._dev_card_ctrl.widgets
+
+    @property
+    def _ai_links_card(self):
+        return self._ai_links_card_ctrl.card
+
+    @property
+    def _ai_link_tiles(self):
+        return self._ai_links_card_ctrl.tiles
 
     # ── 数据上下文构造与外部数据注入 ──────────────────────────────────────────
 
@@ -266,6 +292,7 @@ class HoverPanel(QWidget):
             self._fixup_height(invalidate=True)
         finally:
             self.setUpdatesEnabled(was_upd)
+        QTimer.singleShot(0, lambda: self._fixup_height(invalidate=True))
 
     # ── 窗口弹出、隐藏与生命周期 ──────────────────────────────────────────────
 
@@ -392,6 +419,7 @@ class HoverPanel(QWidget):
                     "todos": cfg.get("todos"),
                     "quotas": cfg.get("quotas"),
                     "sources": cfg.get("sources"),
+                    "aiLinks": cfg.get("aiLinks"),
                     "music": cfg.get("music"),
                     "scheduleBarColor": (cfg.get("style") or {}).get("scheduleBarColor"),
                 },
@@ -417,6 +445,13 @@ class HoverPanel(QWidget):
         self._pending_anchor = (QRect(anchor_rect), width)
 
         if was_visible:
+            if self._hiding or self._hide_anim is not None:
+                self._hiding = False
+                if self._hide_anim is not None:
+                    self._hide_anim.stop()
+                    self._hide_anim.deleteLater()
+                    self._hide_anim = None
+                self.setWindowOpacity(1.0)
             was_upd = self.updatesEnabled()
             self.setUpdatesEnabled(False)
             try:
@@ -437,6 +472,8 @@ class HoverPanel(QWidget):
                     self.setGeometry(target_geo)
             finally:
                 self.setUpdatesEnabled(was_upd)
+            if changed:
+                QTimer.singleShot(0, lambda: self._fixup_height(invalidate=True))
             return
 
         if not self._shell_built:
@@ -451,7 +488,7 @@ class HoverPanel(QWidget):
         height = self._compute_height(width, invalidate=True)
         x, y = self._place(anchor_rect, width, height)
         self.popup_animated(QPoint(x, y), QSize(width, height))
-        QTimer.singleShot(0, self._fixup_height)
+        QTimer.singleShot(0, lambda: self._fixup_height(invalidate=True))
 
     @staticmethod
     def _screen_for_anchor(anchor_rect: QRect | None = None):
@@ -493,6 +530,7 @@ class HoverPanel(QWidget):
         self._anim_pos.setStartValue(start_pos)
         self._anim_pos.setEndValue(target_pos)
         self._anim_pos.setEasingCurve(spring)
+        self._anim_pos.finished.connect(self._on_pos_anim_done)
         self._anim_pos.start()
 
         self._anim_opacity = QPropertyAnimation(self, b"windowOpacity", self)
@@ -508,6 +546,10 @@ class HoverPanel(QWidget):
     def _on_popup_anim_done(self) -> None:
         self._minute_timer.start()
 
+    def _on_pos_anim_done(self) -> None:
+        if self.isVisible() and not self._hiding:
+            self._fixup_height(invalidate=True)
+
     # ── 壳层构建、绘制与卡片编排渲染 ──────────────────────────────────────────
 
     def _compute_height(self, width: int, invalidate: bool = False) -> int:
@@ -517,11 +559,33 @@ class HoverPanel(QWidget):
         if self._body.maximumWidth() != avail_w:
             self._body.setMaximumWidth(avail_w)
         if invalidate:
+            for i in range(self._content.count()):
+                w = self._content.itemAt(i).widget()
+                if w is not None:
+                    w.ensurePolished()
+                    if self._body.isVisible() and w.isHidden():
+                        w.show()
+                    lay = w.layout()
+                    if lay is not None:
+                        lay.invalidate()
+                        lay.activate()
             self._content.invalidate()
             self._content.activate()
         hint = self._body.sizeHint().height()
         hfw = self._content.heightForWidth(avail_w) if self._content.hasHeightForWidth() else 0
         content_h = max(hint, hfw, 0)
+        if content_h <= 0:
+            # 极端兜底：直接累加所有卡片 sizeHint，防止异步重绘瞬间坍塌为保底高度
+            spacing = max(0, self._content.spacing())
+            card_hs = []
+            for i in range(self._content.count()):
+                w = self._content.itemAt(i).widget()
+                if w is not None:
+                    ch = max(w.sizeHint().height(), w.minimumSizeHint().height(), 0)
+                    if ch > 0:
+                        card_hs.append(ch)
+            if card_hs:
+                content_h = sum(card_hs) + spacing * max(0, len(card_hs) - 1)
         total = content_h + pad * 2
         anchor_rect = self._pending_anchor[0] if getattr(self, "_pending_anchor", None) else self._anchor_cache
         screen = self._screen_for_anchor(anchor_rect)
@@ -691,6 +755,8 @@ class HoverPanel(QWidget):
                 empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 ev.addWidget(empty_lbl)
                 self._content.addWidget(empty_card)
+                if self._body.isVisible():
+                    empty_card.show()
 
             self._content.addStretch(1)
             self._content.activate()
