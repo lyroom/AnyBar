@@ -109,19 +109,19 @@ class SurfaceCard(QFrame):
             p.setBrush(QColor(0, 0, 0, int((20 if self._dark else 10) * hv)))
             p.drawRoundedRect(sub_shadow, rad, rad)
 
-        # 2. Hallmark 四层表面阶梯：一级卡用独立受光卡面，二级子块（elevated）用柔和 tinted well 替代卡片套卡片
+        # 2. Ribbon / Dusk 精密受光表面（全主题统一保留柔和顶光渐变，零扁平暗灰块感）
         inset_y = 0.6 + pr * 0.4
         r = QRectF(self.rect()).adjusted(0.6, inset_y, -0.6, -1.2 if not self._elevated else -0.6)
         if self._elevated:
-            base_top = QColor(t.surface_elevated if self._dark else t.surface_sunken)
-            base_bot = QColor(t.surface_elevated if self._dark else t.surface_sunken)
+            base_top = QColor(t.surface_elevated)
+            base_bot = QColor(t.surface if self._dark else t.surface_sunken)
         else:
             base_top = QColor(t.surface_top)
             base_bot = QColor(t.surface)
         if hv > 0.005:
             hover_c = QColor(t.surface_hover)
             base_top = motion.blend_color(base_top, hover_c, hv * 0.85)
-            base_bot = motion.blend_color(base_bot, hover_c, hv * 0.75)
+            base_bot = motion.blend_color(base_bot, hover_c, hv * 0.70)
         if pr > 0.005:
             press_c = QColor(t.surface_press)
             base_top = motion.blend_color(base_top, press_c, pr * 0.65)
@@ -130,11 +130,8 @@ class SurfaceCard(QFrame):
         body_grad.setColorAt(0.0, base_top)
         body_grad.setColorAt(1.0, base_bot)
 
-        # 3. 1px 发丝边框（二级子块常态极淡或仅靠色阶区分，悬停浮现清晰反馈）
-        if self._elevated:
-            bd_col = QColor(255, 255, 255, 16) if self._dark else QColor(29, 29, 31, 14)
-        else:
-            bd_col = QColor(t.border)
+        # 3. 1px 发丝边框（Hallmark hairline，悬停收敛至 border_strong 或克制 accent_border）
+        bd_col = QColor(t.border)
         if hv > 0.005:
             target_bd = QColor(t.accent if self._accent_hover else t.border_strong)
             if self._accent_hover:
@@ -144,24 +141,16 @@ class SurfaceCard(QFrame):
         p.setBrush(body_grad)
         p.drawRoundedRect(r, rad, rad)
 
-        # 4. Dusk --glass-hi / Ribbon --edge-light：仅一级卡片或悬停态绘制顶部 1px 光学高光边
-        if not self._elevated or hv > 0.05:
-            inner_r = r.adjusted(0.8, 0.8, -0.8, -0.8)
-            rim_scale = 1.0 if not self._elevated else hv * 0.7
-            rim_grad = QLinearGradient(0.0, inner_r.top(), 0.0, inner_r.bottom())
-            rt = QColor(*t.rim_top)
-            rt.setAlpha(int(rt.alpha() * rim_scale))
-            rm = QColor(*t.rim_mid)
-            rm.setAlpha(int(rm.alpha() * rim_scale))
-            rb = QColor(*t.rim_bottom)
-            rb.setAlpha(int(rb.alpha() * rim_scale))
-            rim_grad.setColorAt(0.0, rt)
-            rim_grad.setColorAt(0.35, rm)
-            rim_grad.setColorAt(1.0, rb)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(rim_grad, 0.9))
-            in_rad = max(2.0, rad - 0.8)
-            p.drawRoundedRect(inner_r, in_rad, in_rad)
+        # 4. Dusk --glass-hi / Ribbon --edge-light：全层级统一顶部 1px 克制光学高光边
+        inner_r = r.adjusted(0.8, 0.8, -0.8, -0.8)
+        rim_grad = QLinearGradient(0.0, inner_r.top(), 0.0, inner_r.bottom())
+        rim_grad.setColorAt(0.0, QColor(*t.rim_top))
+        rim_grad.setColorAt(0.35, QColor(*t.rim_mid))
+        rim_grad.setColorAt(1.0, QColor(*t.rim_bottom))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(rim_grad, 0.9))
+        in_rad = max(2.0, rad - 0.8)
+        p.drawRoundedRect(inner_r, in_rad, in_rad)
         p.end()
 
 
