@@ -69,6 +69,7 @@ class BarViewRegistry:
 def build_default_view_registry() -> BarViewRegistry:
     """按固定视觉轮转顺序装配默认视图策略注册表。"""
     from .ai_view import AiLinksViewStrategy
+    from .battery_view import BatteryViewStrategy
     from .schedule_view import ScheduleViewStrategy
     from .tiles_view import TilesViewStrategy
     from .weather_view import WeatherViewStrategy
@@ -76,7 +77,7 @@ def build_default_view_registry() -> BarViewRegistry:
     reg = BarViewRegistry()
     reg.register(ScheduleViewStrategy())
     reg.register(TilesViewStrategy(view_id=VIEW_SYSTEM, label=VIEW_LABELS[VIEW_SYSTEM], is_system=True))
-    reg.register(TilesViewStrategy(view_id=VIEW_BATTERY, label=VIEW_LABELS[VIEW_BATTERY], is_system=False, mode="battery"))
+    reg.register(BatteryViewStrategy())
     reg.register(WeatherViewStrategy())
     reg.register(TilesViewStrategy(view_id=VIEW_QUOTA, label=VIEW_LABELS[VIEW_QUOTA], is_system=False))
     reg.register(AiLinksViewStrategy())

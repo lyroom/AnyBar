@@ -181,7 +181,7 @@ def test_bar_widget_battery_view_and_capsule_paint(qapp):
 
     bar.toggle_view(target_view=VIEW_BATTERY, persist=False)
     assert bar.is_battery_view() is True
-    assert bar.is_tiles_view() is True
+    assert bar.is_tiles_view() is False
     assert bar._has_urgent_quota() is True
 
     # 离屏绘制任务栏设备电量视图，确保无异常

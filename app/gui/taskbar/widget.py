@@ -284,7 +284,7 @@ class BarWidget(QWidget):
     def set_source_tiles(self, source_id: str, tile_list: list[dict]) -> None:
         self._invalidate_view_cache()
         self._source_tiles[source_id] = list(tile_list or [])
-        if self.is_tiles_view() or self.is_weather_view() or self.is_capsule_mode():
+        if self.is_tiles_view() or self.is_battery_view() or self.is_weather_view() or self.is_capsule_mode():
             self.refresh_content()
             self.content_width_changed.emit(self.desired_width())
         self._sync_auto_rotate_timer(reset=False)
@@ -564,7 +564,7 @@ class BarWidget(QWidget):
         return result
 
     def is_tiles_view(self) -> bool:
-        return self.current_view() in (VIEW_SYSTEM, VIEW_BATTERY, VIEW_QUOTA)
+        return self.current_view() in (VIEW_SYSTEM, VIEW_QUOTA)
 
     def is_quota_view(self) -> bool:
         return self.current_view() == VIEW_QUOTA
@@ -853,7 +853,7 @@ class BarWidget(QWidget):
                     self._ring_display[k] = tgt
                     animating = True
 
-        if not (self._paused or self.is_tiles_view() or self.is_weather_view() or self.is_ai_view()):
+        if not (self._paused or self.is_tiles_view() or self.is_battery_view() or self.is_weather_view() or self.is_ai_view()):
             cur_w = self._main_content_width()
             h = float(self._effective_bar_height())
             if (cur_w, h) != getattr(self, "_cached_avail_sig", None):
