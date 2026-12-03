@@ -313,3 +313,54 @@ def test_weather_glyph_widget_lifecycle(qapp):
     # 隐藏时停表
     w_anim.hide()
     assert not w_anim._timer.isActive()
+
+
+def test_weather_view_font_size_scales_with_setting(qapp):
+    """天气视图的温度与双行详情字号应随设置 fontSize（8~16）线性缩放并联动宽度。"""
+    from PySide6.QtCore import QRect
+    from app.gui.taskbar.views.shared_painters import build_bar_fonts
+    from app.gui.taskbar.views.weather_view import WeatherViewStrategy, weather_metrics
+    from app.gui.taskbar.widget import BarWidget
+
+    style_small = {"fontFamily": "Microsoft YaHei UI", "fontSize": 8, "bold": True}
+    style_mid = {"fontFamily": "Microsoft YaHei UI", "fontSize": 10, "bold": True}
+    style_large = {"fontFamily": "Microsoft YaHei UI", "fontSize": 16, "bold": True}
+
+    m_s = weather_metrics(style_small, 1.0, 48.0)
+    m_m = weather_metrics(style_mid, 1.0, 48.0)
+    m_l = weather_metrics(style_large, 1.0, 48.0)
+
+    for key in ("f_temp", "f1", "f2"):
+        assert m_s[key].pixelSize() < m_m[key].pixelSize() < m_l[key].pixelSize()
+
+    # 右侧双行字号与日程视图共用 build_bar_fonts 标尺
+    bf1, bf2 = build_bar_fonts(style_large, 1.0, 48.0)
+    assert m_l["f1"].pixelSize() == bf1.pixelSize()
+    assert m_l["f2"].pixelSize() == bf2.pixelSize()
+
+    # 宽度随字号增大而扩展，且大字号绘制不抛异常
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    cfg["style"]["barView"] = "weather"
+    cfg["style"]["fontSize"] = 8
+    bar = BarWidget(cfg)
+    try:
+        bar.set_source_tiles("weather", weather_source.weather_info_to_tiles(INFO))
+        strat = WeatherViewStrategy()
+        w_small = strat.desired_width(bar, 48.0, 1.0)
+
+        cfg["style"]["fontSize"] = 16
+        bar.set_config(cfg)
+        w_large = strat.desired_width(bar, 48.0, 1.0)
+        assert w_large > w_small
+
+        img = QImage(w_large, 48, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        p = QPainter(img)
+        try:
+            strat.paint(bar, p, QRect(0, 0, w_large, 48))
+        finally:
+            p.end()
+        assert any(img.pixel(x, y) >> 24 for x in range(0, w_large, 8) for y in range(0, 48, 4))
+    finally:
+        bar.stop_timers()
+        bar.deleteLater()

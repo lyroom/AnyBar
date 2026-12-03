@@ -227,6 +227,23 @@ CAPSULE_SLOT_PAINTERS: dict[str, Callable[[_SlotContext], None]] = {
 }
 
 
+def capsule_font(cfg_style: dict, scale: float, h: float) -> QFont:
+    """双列胶囊模式字体：与设置中的 8~16 字号档位线性同步。"""
+    s = max(1.0, float(scale or 1.0))
+    font_size = max(8, min(16, int(cfg_style.get("fontSize", 10))))
+    t_norm = (font_size - 8) / 8.0
+    inset_y = max(2.5, 3.0 * s)
+    inner_h = max(20.0, float(h) - inset_y * 2.0)
+    px = max(10, int(round(inner_h * (0.30 + 0.11 * t_norm))))
+    use_bold = bool(cfg_style.get("bold", True))
+
+    f = QFont()
+    f.setFamilies(preferred_families(cfg_style, display=True))
+    f.setPixelSize(px)
+    f.setWeight(QFont.Weight.Bold if use_bold else QFont.Weight.DemiBold)
+    return f
+
+
 class CapsuleViewRenderer:
     """微型双列胶囊渲染器：仅占用 ~128px 极窄宽度，左右双槽按表驱动自由搭配。"""
 
@@ -244,11 +261,7 @@ class CapsuleViewRenderer:
 
         primary = QColor(bar._row1_color)
         style = bar._cfg.get("style", {})
-        use_bold = bool(style.get("bold", True))
-        f_font = QFont()
-        f_font.setFamilies(preferred_families(style, display=True))
-        f_font.setPixelSize(max(11, int(round(h * 0.305))))
-        f_font.setWeight(QFont.Weight.Bold if use_bold else QFont.Weight.DemiBold)
+        f_font = capsule_font(style, bar._scale, h)
         painter.setFont(f_font)
         fm = painter.fontMetrics()
 

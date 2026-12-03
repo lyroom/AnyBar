@@ -51,3 +51,13 @@ def test_paint_capsule_drawing(qapp):
 
     # 确保成功绘制且非全透明
     assert not img.isNull()
+
+
+def test_capsule_font_scales_with_font_size(qapp):
+    """微型双列胶囊字号应随设置 fontSize（8~16）单调缩放。"""
+    from app.gui.taskbar.views.capsule_view import capsule_font
+
+    f8 = capsule_font({"fontFamily": "Microsoft YaHei UI", "fontSize": 8, "bold": True}, 1.0, 48.0)
+    f10 = capsule_font({"fontFamily": "Microsoft YaHei UI", "fontSize": 10, "bold": True}, 1.0, 48.0)
+    f16 = capsule_font({"fontFamily": "Microsoft YaHei UI", "fontSize": 16, "bold": True}, 1.0, 48.0)
+    assert f8.pixelSize() < f10.pixelSize() < f16.pixelSize()
