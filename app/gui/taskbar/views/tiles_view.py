@@ -51,6 +51,7 @@ def compute_tiles_layout(bar: BarWidget, w: int, h: float, is_sys: bool | None =
     min_col = (64.0 if is_sys else 72.0) * s
     max_col = (102.0 if is_sys else 138.0) * s
 
+    sys_pct_slot = float(fm_val.horizontalAdvance("100%")) if is_sys else 0.0
     col_widths = []
     val_texts = []
     val_widths = []
@@ -59,7 +60,9 @@ def compute_tiles_layout(bar: BarWidget, w: int, h: float, is_sys: bool | None =
         val_s = tile_display_value(q, is_sys)
         nw = float(fm_name.horizontalAdvance(name_s))
         vw = float(fm_val.horizontalAdvance(val_s))
-        cw = max(min_col, min(max_col, dot_slot + nw + val_gap + vw + 2.0 * s))
+        # 系统百分比按 "100%" 预留稳定列宽，避免 9% <-> 10% 位数跳变引发任务栏条高频重排
+        vw_sizing = max(vw, sys_pct_slot) if (is_sys and val_s.endswith("%")) else vw
+        cw = max(min_col, min(max_col, dot_slot + nw + val_gap + vw_sizing + 2.0 * s))
         col_widths.append(cw)
         val_texts.append(val_s)
         val_widths.append(vw)

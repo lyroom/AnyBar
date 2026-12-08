@@ -535,6 +535,20 @@ class SettingsDialog(QDialog):
             self._preview_callback(self._snapshot)
         self.reject()
 
+    def _cleanup_resources(self) -> None:
+        if getattr(self, "_preview_debounce", None) is not None:
+            self._preview_debounce.stop()
+        for page in getattr(self, "_pages", ()):
+            page.cleanup()
+
+    def done(self, result: int) -> None:
+        self._cleanup_resources()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._cleanup_resources()
+        super().closeEvent(event)
+
     def get_config(self) -> dict[str, Any]:
         return self._cfg
 

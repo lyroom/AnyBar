@@ -74,3 +74,45 @@ def test_source_service_shutdown(qapp, monkeypatch):
     service.updated.connect(lambda s: emitted.append(s))
     service._safe_emit({"test": 1})
     assert len(emitted) == 0
+
+
+def test_source_service_periodic_local_runs_async(qapp, monkeypatch):
+    """dev 源及 system 的周期性刷新必须走后台线程，防止阻塞主线程跑马灯。"""
+    import threading
+    from app.core.source_service import SourceService
+    from app.core import config
+
+    sync_calls = []
+    async_calls = []
+    orig_sync = SourceService._run_source_sync
+
+    def spy_sync(self, reg):
+        sync_calls.append(reg.info.id)
+        return orig_sync(self, reg)
+
+    def spy_async(self, reg):
+        async_calls.append((reg.info.id, threading.current_thread().name))
+        with self._lock:
+            self._busy_sources.discard(reg.info.id)
+
+    monkeypatch.setattr(SourceService, "_run_source_sync", spy_sync)
+    monkeypatch.setattr(SourceService, "_run_source_async", spy_async)
+
+    cfg = config.load_config()
+    service = SourceService(cfg)
+    try:
+        # 仅 system 首帧允许同步预热，dev 绝不阻塞主线程
+        assert sync_calls == ["system"]
+
+        # 后续周期再次触发 system/dev 刷新均应走异步线程
+        service.refresh("system")
+        service.refresh("dev")
+        import time
+        deadline = time.time() + 2.0
+        while time.time() < deadline and len([x for x in async_calls if x[0] == "system"]) < 1:
+            time.sleep(0.02)
+        assert sync_calls == ["system"]
+        assert any(sid == "system" for sid, _ in async_calls)
+        assert any(sid == "dev" for sid, _ in async_calls)
+    finally:
+        service.shutdown()

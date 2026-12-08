@@ -658,15 +658,25 @@ class HoverPanel(QWidget):
         self._scroll.setWidget(self._body)
         self._inner.addWidget(self._scroll, 1)
 
-        self._add_input = QLineEdit()
+        old_input = getattr(self, "_add_input", None)
+        if old_input is not None:
+            try:
+                old_input.removeEventFilter(self)
+                if old_input.parent() is None or old_input.parent() is self:
+                    old_input.setParent(None)
+                    old_input.deleteLater()
+            except RuntimeError:
+                pass
+
+        self._add_input = QLineEdit(self)
         self._add_input.setObjectName("quickTodoInput")
         self._add_input.setPlaceholderText("+ 添加待办事项，回车保存...")
         self._add_input.setFont(ui_font(12 * scale, 400))
         self._add_input.setFixedHeight(max(32, self._px(34)))
         self._set_placeholder_color(dark)
-        self._add_input.returnPressed.connect(lambda e=self._add_input: self._on_add_todo(e))
+        self._add_input.returnPressed.connect(self._on_add_todo_return)
         self._add_input.installEventFilter(self)
-        self._add_input.setParent(None)
+        self._add_input.hide()
 
     def paintEvent(self, event):
         dark = getattr(self, "_dark", False)
@@ -736,7 +746,8 @@ class HoverPanel(QWidget):
         self.setUpdatesEnabled(False)
         try:
             if getattr(self, "_add_input", None) is not None:
-                self._add_input.setParent(None)
+                self._add_input.setParent(self)
+                self._add_input.hide()
             self._clear_layout(self._content)
             self._set_placeholder_color(dark)
 
@@ -762,7 +773,7 @@ class HoverPanel(QWidget):
             self._content.activate()
             if scroll_bar is not None and prev_scroll_y > 0:
                 scroll_bar.setValue(min(prev_scroll_y, scroll_bar.maximum()))
-            if input_had_focus and self._add_input.parent() is not None:
+            if input_had_focus and self._add_input.parent() not in (None, self):
                 self._add_input.setFocus()
         finally:
             self.setUpdatesEnabled(was_upd)
@@ -851,6 +862,11 @@ class HoverPanel(QWidget):
         done_n = sum(1 for _, item in todos if item.get("done"))
         if self._todo_count is not None:
             self._todo_count.setText(f"已完成 {done_n}/{len(todos)}")
+
+    def _on_add_todo_return(self) -> None:
+        edit = getattr(self, "_add_input", None)
+        if edit is not None:
+            self._on_add_todo(edit)
 
     def _on_add_todo(self, edit: QLineEdit) -> None:
         text = edit.text().strip()

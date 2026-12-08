@@ -26,17 +26,38 @@ class ScrollLabel(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(TICK_MS)
         self._timer.timeout.connect(self._tick)
-        self._timer.start()
+
+    def _needs_scroll_timer(self) -> bool:
+        if not self.isVisible() or self._paused or self._external_lines is not None:
+            return False
+        if not self._text:
+            return False
+        if self._multiline:
+            lines, fm = self._wrap_lines(max(1, self.width()))
+            return (fm.height() * len(lines)) > self.height()
+        return self._single_line_width() > self.width()
+
+    def _sync_timer(self) -> None:
+        if self._needs_scroll_timer():
+            if not self._timer.isActive():
+                self._last_ts = None
+                self._timer.start()
+        else:
+            if self._timer.isActive():
+                self._timer.stop()
+            self._last_ts = None
 
     def set_text(self, text: str):
         if text != self._text:
             self._text = text or ""
             self._offset = 0.0
+            self._sync_timer()
             self.update()
 
     def set_font(self, font: QFont):
         if font != self._font:
             self._font = font
+            self._sync_timer()
             self.update()
 
     def set_color(self, color: str):
@@ -54,16 +75,19 @@ class ScrollLabel(QWidget):
     def set_multiline(self, flag: bool):
         self._multiline = bool(flag)
         self._offset = 0.0
+        self._sync_timer()
         self.update()
 
     def set_paused(self, flag: bool):
         self._paused = bool(flag)
+        self._sync_timer()
 
     def set_hover_to_scroll(self, flag: bool):
         self._hover_to_scroll = bool(flag)
         if flag:
             self._paused = True
             self._offset = 0.0
+            self._sync_timer()
             self.update()
 
     def set_external_lines(self, lines):
@@ -71,6 +95,7 @@ class ScrollLabel(QWidget):
         self._lyric_index = 0
         self._lyric_frac = 0.0
         self._offset = 0.0
+        self._sync_timer()
         self.update()
 
     def set_lyric_progress(self, index: int, frac: float):
@@ -112,14 +137,16 @@ class ScrollLabel(QWidget):
         return self._single_line_width() + self._gap
 
     def _tick(self):
+        if not self.isVisible() or self._external_lines is not None or self._paused:
+            self._timer.stop()
+            self._last_ts = None
+            return
         now = time.monotonic()
         if self._last_ts is None:
             self._last_ts = now
             return
-        dt = now - self._last_ts
+        dt = min(0.05, max(0.0, now - self._last_ts))
         self._last_ts = now
-        if self._external_lines is not None or self._paused:
-            return
         if self._multiline:
             lines, fm = self._wrap_lines(max(1, self.width()))
             total_h = fm.height() * len(lines)
@@ -127,13 +154,17 @@ class ScrollLabel(QWidget):
                 self._offset += self._speed * dt
                 if self._offset >= total_h + self._gap:
                     self._offset = 0.0
-            self.update()
+                self.update()
+            else:
+                self._offset = 0.0
+                self._timer.stop()
             return
         if self._single_line_width() > self.width():
             self._offset = (self._offset + self._speed * dt) % self._loop_len()
+            self.update()
         else:
             self._offset = 0.0
-        self.update()
+            self._timer.stop()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -206,14 +237,34 @@ class ScrollLabel(QWidget):
             painter.drawText(QRect(0, int(cur_y + line_h * (1.0 - self._lyric_frac)), rect.width(), line_h),
                              Qt.AlignmentFlag.AlignCenter, lines[idx + 1])
         painter.setOpacity(1.0)
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_timer()
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        self._last_ts = None
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        self._timer.stop()
+        self._last_ts = None
+        super().closeEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_timer()
+
     def enterEvent(self, event):
         if self._hover_to_scroll:
             self._paused = False
+            self._sync_timer()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         if self._hover_to_scroll:
             self._paused = True
             self._offset = 0.0
+            self._sync_timer()
             self.update()
         super().leaveEvent(event)

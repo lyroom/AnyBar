@@ -1,4 +1,4 @@
-from PySide6.QtCore import QEasingCurve, QRect, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QRect, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QCursor, QFont, QGuiApplication
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
@@ -15,7 +15,13 @@ from app.core.source_service import SourceService
 
 REPOSITION_INTERVAL_MS = 500
 UIA_RECHECK_SEC = 60.0  # 空闲兜底周期（平时由 WinEvent/几何突变驱动，空闲时避免频繁起 PowerShell 子进程）
+UIA_MIN_INTERVAL_SEC = 1.5  # 两次 UIA 遍历间的最小冷却间隔，防止任务栏动画/托盘闪烁引发跨进程 UIA 风暴
 UIA_UPDATE_THRESHOLD = 16
+COLOR_SAMPLE_INTERVAL_SEC = 15.0
+REEMBED_COOLDOWN_SEC = 2.0
+MOVE_FAIL_BACKOFF_SEC = 2.0
+TOPMOST_EMBEDDED_MS = 5000
+TOPMOST_FLOATING_MS = 300
 
 EDGE_MARGIN = 2
 
@@ -27,7 +33,7 @@ from app.core.logger import get_logger
 
 import logging
 
-_RP_DEBUG_TAGS = {"snap", "deadzone", "color"}
+_RP_DEBUG_TAGS = {"snap", "deadzone", "color", "hide_repeat"}
 
 
 def _rp_log(tag, **kw):
@@ -51,6 +57,8 @@ _rp_logger = get_logger("anybar.reposition", "reposition.log", env_var="TOUCHBAR
 
 
 class TaskbarWindow(QWidget):
+    _bg_color_sampled = Signal(object)
+
     def __init__(self, cfg: dict, parent=None):
         super().__init__(None, Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint
@@ -68,10 +76,23 @@ class TaskbarWindow(QWidget):
         self._uia_tick = 0
         self._uia_busy = False
         self._last_uia_time = 0.0
+        self._color_sample_busy = False
+        self._disposed = False
         self._menu_open = False
         self._embedded = False
+        self._host_hwnd = 0
+        self._host_geom = None
+        self._embedded_taskbar = 0
+        self._embedded_tb_pid = 0
+        self._winevent_tb_pid = 0
+        self._last_reembed_ts = 0.0
+        self._last_hide_sig = None
+        self._last_move_rect = None
+        self._move_fail_ts = 0.0
+        self._move_fail_count = 0
         self._capsule_expanded = False
         self._expand_anim = None
+        self._bg_color_sampled.connect(self._on_bg_color_sampled)
         if self._bar.is_capsule_mode():
             self._bar._capsule_collapsed = True
 
@@ -107,7 +128,7 @@ class TaskbarWindow(QWidget):
         self._hwnd = int(self.winId())
         self._try_embed_taskbar()
         self._topmost_timer = QTimer(self)
-        self._topmost_timer.setInterval(300)
+        self._topmost_timer.setInterval(TOPMOST_EMBEDDED_MS if self._embedded else TOPMOST_FLOATING_MS)
         self._topmost_timer.timeout.connect(self._keep_topmost)
         self._topmost_timer.start()
 
@@ -133,6 +154,31 @@ class TaskbarWindow(QWidget):
 
         self._last_event_reposition = 0.0
         win32_utils.install_winevent_hook(self._on_winevent)
+        self._winevent_tb_pid = win32_utils.get_taskbar_process_id()
+
+    def _schedule_bg_color_sample(self, sample_rect: tuple[int, int, int, int]) -> None:
+        """在后台守护线程异步采样任务栏背景色，避免 DWM 屏幕回读阻塞 60fps 跑马灯主线程。"""
+        if self._color_sample_busy or self._disposed:
+            return
+        self._color_sample_busy = True
+
+        def _worker():
+            try:
+                rgb = win32_utils.sample_taskbar_bg_color(sample_rect)
+                _rp_log("color", rgb=rgb, bx=sample_rect[0], by=sample_rect[1])
+                if rgb and not self._disposed:
+                    try:
+                        self._bg_color_sampled.emit(rgb)
+                    except RuntimeError:
+                        pass
+            finally:
+                self._color_sample_busy = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_bg_color_sampled(self, rgb) -> None:
+        if not self._disposed and rgb:
+            self._bar.set_taskbar_color(rgb)
 
     def _keep_topmost(self):
         if os.environ.get("TOUCHBAR_NO_TOPMOST"):
@@ -140,10 +186,93 @@ class TaskbarWindow(QWidget):
         if not self.isVisible() or self._menu_open:
             return
         if self._embedded:
-            if getattr(self, "_host_hwnd", 0):
-                win32_utils.set_topmost_flag_child(self._host_hwnd)
+            host = getattr(self, "_host_hwnd", 0)
+            if host and win32_utils.is_window_valid(host):
+                win32_utils.set_topmost_flag_child(host)
         else:
-            win32_utils.set_topmost_flag(self._hwnd)
+            hwnd = getattr(self, "_hwnd", 0)
+            if hwnd and win32_utils.is_window_valid(hwnd):
+                win32_utils.set_topmost_flag(hwnd)
+
+    def _recreate_native_window(self) -> int:
+        """当外部宿主（如 explorer.exe 重启）连带销毁了 Qt 原生句柄时，安全重建顶层句柄。
+
+        仅在 IsWindow(self._hwnd) 确认为 False 时调用，绝不在正常已嵌入态下触发。
+        """
+        was_visible = self.isVisible()
+        wh = self.windowHandle()
+        if wh is not None:
+            try:
+                wh.destroy()
+            except RuntimeError:
+                pass
+        self.hide()
+        if was_visible or not self._hidden_by_fullscreen:
+            self.show()
+        new_hwnd = int(self.winId())
+        self._hwnd = new_hwnd
+        if new_hwnd:
+            self.apply_bg()
+        _rp_log("recreate_hwnd", hwnd=new_hwnd, valid=win32_utils.is_window_valid(new_hwnd))
+        return new_hwnd
+
+    def _check_embedding_health(self, taskbar: int, now: float) -> bool:
+        """检测 explorer.exe 重启或宿主链断裂，自动重置失效嵌入状态并重挂 WinEvent 钩子。"""
+        tb_pid = win32_utils.get_taskbar_process_id()
+        if tb_pid and tb_pid != getattr(self, "_winevent_tb_pid", 0):
+            win32_utils.install_winevent_hook(self._on_winevent)
+            self._winevent_tb_pid = tb_pid
+            _rp_log("rehook", tb_pid=tb_pid)
+
+        if not self._embedded:
+            return False
+
+        host = getattr(self, "_host_hwnd", 0)
+        hwnd = getattr(self, "_hwnd", 0) or int(self.winId())
+        host_ok = bool(host and win32_utils.is_window_valid(host))
+        host_parent_ok = (win32_utils.get_parent(host) == taskbar) if host_ok else False
+        hwnd_ok = bool(hwnd and win32_utils.is_window_valid(hwnd))
+        hwnd_parent_ok = (win32_utils.get_parent(hwnd) == host) if (hwnd_ok and host_ok) else False
+        old_tb = getattr(self, "_embedded_taskbar", 0)
+        tb_same = (not old_tb) or (taskbar == old_tb)
+
+        if host_ok and host_parent_ok and hwnd_ok and hwnd_parent_ok and tb_same:
+            return False
+
+        _rp_log(
+            "embed_lost",
+            old_tb=old_tb,
+            new_tb=taskbar,
+            host_ok=host_ok,
+            host_parent_ok=host_parent_ok,
+            hwnd_ok=hwnd_ok,
+            hwnd_parent_ok=hwnd_parent_ok,
+        )
+        if host_ok:
+            if hwnd_ok:
+                try:
+                    win32_utils.detach_from_host(hwnd)
+                except OSError:
+                    pass
+            try:
+                win32_utils.destroy_host_window(host)
+            except OSError:
+                pass
+
+        self._embedded = False
+        self._host_hwnd = 0
+        self._host_geom = None
+        self._embedded_taskbar = 0
+        self._embedded_tb_pid = 0
+        self._last_move_rect = None
+        self._move_fail_count = 0
+        self._last_uia_time = 0.0
+        topmost_timer = getattr(self, "_topmost_timer", None)
+        if topmost_timer is not None:
+            topmost_timer.setInterval(TOPMOST_FLOATING_MS)
+        if not hwnd_ok:
+            self._recreate_native_window()
+        return True
 
     def reposition(self, force: bool = False):
         if getattr(self, "_expand_anim", None) is not None and self._expand_anim.state() == QVariantAnimation.State.Running:
@@ -162,6 +291,8 @@ class TaskbarWindow(QWidget):
         tb_left, tb_top = tb[0], tb[1]
         tb_right = tb[2]
         tb_h = tb[3] - tb_top
+        if tb_right <= tb_left or tb_h <= 0:
+            return
 
         mon = win32_utils.get_monitor_info(taskbar)
         if mon:
@@ -184,13 +315,18 @@ class TaskbarWindow(QWidget):
             _fgh = win32_utils.get_foreground_window()
             _fgcls = win32_utils.get_foreground_class()
             _fgr = win32_utils.get_rect(_fgh) if _fgh else None
-            _rp_log("HIDE", fs=_fs, autohide=_ah, vis=self.isVisible(), tb=tb,
+            was_vis = self.isVisible()
+            hide_sig = (bool(_fs), bool(_ah), _fgcls)
+            log_tag = "HIDE" if (was_vis or hide_sig != getattr(self, "_last_hide_sig", None)) else "hide_repeat"
+            self._last_hide_sig = hide_sig
+            _rp_log(log_tag, fs=_fs, autohide=_ah, vis=was_vis, tb=tb,
                     fgcls=_fgcls, fgrect=_fgr, mon=mon_rect, screen=f"{sw_phys}x{sh_phys}")
-            if self.isVisible():
+            if was_vis:
                 self._hidden_by_fullscreen = True
                 self.hide()
                 self._bar.suspend_animations()
             return
+        self._last_hide_sig = None
         if self._hidden_by_fullscreen:
             self._hidden_by_fullscreen = False
             self._bar.resume_animations()
@@ -199,6 +335,21 @@ class TaskbarWindow(QWidget):
         if edge in ("left", "right"):
             return
 
+        tray = win32_utils.find_tray_notify(taskbar)
+        tray_left_phys = tb_right
+        if tray:
+            tr = win32_utils.get_rect(tray)
+            if tr:
+                if tr[2] <= tr[0] or tr[0] <= tb_left:
+                    # explorer 重启过渡期 TrayNotifyWnd 尚未完成排版（如 (0,0,0,0)），暂缓定位与重嵌
+                    return
+                tray_left_phys = tr[0]
+        right_phys = tray_left_phys - int(6 * dpr)
+
+        now = time.monotonic()
+        if self._check_embedding_health(taskbar, now):
+            force = True
+
         if self._embedded and getattr(self, "_host_hwnd", 0):
             host_geom = (-tb_left, -tb_top, max(sw_phys, tb_right), max(sh_phys, tb[3]))
             if host_geom != getattr(self, "_host_geom", None):
@@ -206,15 +357,8 @@ class TaskbarWindow(QWidget):
                 self._host_geom = host_geom
                 force = True
 
-        tray = win32_utils.find_tray_notify(taskbar)
-        tray_left_phys = tb_right
-        if tray:
-            tr = win32_utils.get_rect(tray)
-            if tr:
-                tray_left_phys = tr[0]
-        right_phys = tray_left_phys - int(6 * dpr)
-
         hwnd = int(self.winId())
+        self._hwnd = hwnd
         rebar = win32_utils.find_window_by_class(taskbar, "ReBarWindow32")
         rebar_right = 0
         if rebar:
@@ -222,14 +366,18 @@ class TaskbarWindow(QWidget):
             if rr and rr[2] < tray_left_phys:
                 rebar_right = rr[2]
 
-        now = time.monotonic()
-        layout_changed = (rebar_right != getattr(self, "_last_rebar_right", -1)
-                          or tray_left_phys != getattr(self, "_last_tray_left", -1)
-                          or now - getattr(self, "_layout_event_ts", 0.0) < 1.0)
+        geom_changed = (rebar_right != getattr(self, "_last_rebar_right", -1)
+                        or tray_left_phys != getattr(self, "_last_tray_left", -1))
+        layout_changed = geom_changed or (now - getattr(self, "_layout_event_ts", 0.0) < 1.0)
         self._last_rebar_right = rebar_right
         self._last_tray_left = tray_left_phys
-        if not self._hidden_by_fullscreen and (self._uia_icon_right is None or layout_changed
-                or now - self._last_uia_time > UIA_RECHECK_SEC) and not self._uia_busy:
+        uia_cooled = (now - self._last_uia_time) >= UIA_MIN_INTERVAL_SEC
+        if not self._hidden_by_fullscreen and not self._uia_busy and (
+            self._uia_icon_right is None
+            or geom_changed
+            or (layout_changed and uia_cooled)
+            or (now - self._last_uia_time > UIA_RECHECK_SEC)
+        ):
             self._uia_busy = True
             self._last_uia_time = now
 
@@ -237,6 +385,8 @@ class TaskbarWindow(QWidget):
                 try:
                     best = None
                     for attempt in range(2):
+                        if self._disposed:
+                            break
                         if win32_utils.get_foreground_class() == "TopLevelWindowForOverflowXamlIsland":
                             break
                         v = win32_utils.find_icon_right_edge_uia(tray_left_phys, rebar_right)
@@ -245,7 +395,7 @@ class TaskbarWindow(QWidget):
                             break  # 单次探测成功直接收敛，避免连开多轮 PowerShell 子进程
                         if attempt == 0:
                             time.sleep(0.2)
-                    if best is not None:
+                    if best is not None and not self._disposed:
                         config_mod.save_uia_cache(best)
                         if self._uia_icon_right is None:
                             self._uia_icon_right = best
@@ -295,37 +445,7 @@ class TaskbarWindow(QWidget):
             target_w = max(min_w_phys, avail_phys - int(8 * dpr))
         target_w = max(min_w_phys, target_w)
 
-        _margin = int(EDGE_MARGIN * dpr)
-        _expect_x = right_phys - target_w - tb_left if self._embedded else right_phys - target_w
-        _expect_y = _margin if self._embedded else tb_top + _margin
-        native = win32_utils.get_rect(hwnd)
-        current_w = (native[2] - native[0]) if native else self.width()
-        if native:
-            pos_drift = (abs(native[0] - (right_phys - target_w)) > 2
-                         or abs(native[1] - (tb_top + _margin)) > 2)
-        else:
-            pos_drift = abs(self.x() - _expect_x) > 2 or abs(self.y() - _expect_y) > 2
-        if not force and self.isVisible() and abs(target_w - current_w) < dead_zone and not pos_drift:
-            _rp_log("deadzone", target=target_w, cur=current_w, vis=self.isVisible())
-            if (now - getattr(self, "_color_sample_ts", 0.0) > 2.0
-                    and not self._panel.isVisible() and not self._menu_open):
-                self._color_sample_ts = now
-                if native:
-                    bx, by = native[0], native[1]
-                elif self._embedded:
-                    bx, by = self.x() + tb_left, self.y() + tb_top
-                else:
-                    bx, by = self.x(), self.y()
-                rgb = win32_utils.sample_taskbar_bg_color((bx, by, bx + self.width(), by + self.height()))
-                _rp_log("color", rgb=rgb, bx=bx, by=by)
-                if rgb:
-                    self._bar.set_taskbar_color(rgb)
-            if not self._embedded:
-                win32_utils.set_topmost_flag(hwnd)
-            return
-
         final_w_phys = target_w
-
         x_phys = right_phys - final_w_phys
         if left_limit_phys < right_phys and x_phys < left_limit_phys:
             x_phys = left_limit_phys
@@ -336,8 +456,49 @@ class TaskbarWindow(QWidget):
             x_phys = right_phys - final_w_phys
 
         margin_phys = int(EDGE_MARGIN * dpr)
-        final_h_phys = tb_h - margin_phys * 2
+        final_h_phys = max(1, tb_h - margin_phys * 2)
         y_phys = tb_top + margin_phys
+        target_right = x_phys + final_w_phys
+
+        native = win32_utils.get_rect(hwnd)
+        if native:
+            cur_left, cur_top, cur_right, cur_bottom = native
+            current_w = cur_right - cur_left
+            current_h = cur_bottom - cur_top
+        else:
+            # Host 窗口位于 (-tb_left, -tb_top)，Qt 窗口坐标与物理屏幕坐标一致
+            cur_left = self.x()
+            cur_top = self.y()
+            current_w = self.width()
+            current_h = self.height()
+            cur_right = cur_left + current_w
+
+        pos_drift = (
+            abs(cur_right - target_right) > 2
+            or abs(cur_top - y_phys) > 2
+            or abs(current_h - final_h_phys) > 2
+            or cur_left < left_limit_phys - 2
+        )
+        if not force and self.isVisible() and abs(final_w_phys - current_w) < dead_zone and not pos_drift:
+            _rp_log("deadzone", target=final_w_phys, cur=current_w, vis=self.isVisible())
+            if not self._embedded and (now - getattr(self, "_last_reembed_ts", 0.0)) >= REEMBED_COOLDOWN_SEC:
+                self._try_embed_taskbar()
+            if (now - getattr(self, "_color_sample_ts", 0.0) > COLOR_SAMPLE_INTERVAL_SEC
+                    and not self._color_sample_busy
+                    and not self._panel.isVisible() and not self._menu_open):
+                self._color_sample_ts = now
+                if native:
+                    bx, by = native[0], native[1]
+                else:
+                    bx, by = self.x(), self.y()
+                self._schedule_bg_color_sample((bx, by, bx + self.width(), by + self.height()))
+            if not self._embedded:
+                win32_utils.set_topmost_flag(hwnd)
+            return
+
+        if (not force and getattr(self, "_move_fail_count", 0) > 0
+                and (now - getattr(self, "_move_fail_ts", 0.0)) < MOVE_FAIL_BACKOFF_SEC):
+            return
 
         if not self._bar.is_capsule_mode():
             self._bar.set_compact(False)
@@ -345,23 +506,55 @@ class TaskbarWindow(QWidget):
         if not self.isVisible():
             self.show()
         self.setGeometry(x_phys, y_phys, final_w_phys, final_h_phys)
+
+        if not self._embedded and (now - getattr(self, "_last_reembed_ts", 0.0)) >= REEMBED_COOLDOWN_SEC:
+            self._try_embed_taskbar()
+
+        cur_hwnd = int(self.winId())
+        self._hwnd = cur_hwnd
+        post_native = win32_utils.get_rect(cur_hwnd)
+        if post_native is None and not win32_utils.is_window_valid(cur_hwnd):
+            self._move_fail_count = getattr(self, "_move_fail_count", 0) + 1
+            self._move_fail_ts = now
+            _rp_log("move_fail", hwnd=cur_hwnd, count=self._move_fail_count)
+            return
+        self._move_fail_count = 0
+
+        new_rect = (x_phys, y_phys, final_w_phys, final_h_phys)
+        prev_rect = getattr(self, "_last_move_rect", None)
         if self._embedded:
-            win32_utils.invalidate_taskbar(taskbar)
-            self._ensure_mapped()
+            if prev_rect != new_rect:
+                if prev_rect is not None:
+                    px, py, pw, ph = prev_rect
+                    dirty = (
+                        min(px, x_phys) - 2,
+                        min(py, y_phys) - 2,
+                        max(px + pw, x_phys + final_w_phys) + 2,
+                        max(py + ph, y_phys + final_h_phys) + 2,
+                    )
+                else:
+                    dirty = (x_phys - 2, y_phys - 2, x_phys + final_w_phys + 2, y_phys + final_h_phys + 2)
+                win32_utils.invalidate_taskbar(taskbar, dirty_rect_screen=dirty)
+            flushed = self._ensure_mapped()
         else:
-            win32_utils.set_topmost_flag(hwnd)
+            win32_utils.set_topmost_flag(cur_hwnd)
+            flushed = False
+        self._last_move_rect = new_rect
         _rp_log("MOVE", x=x_phys, y=y_phys, w=final_w_phys, h=final_h_phys, vis=self.isVisible())
-        self.update()
-        self._bar._swp_frame(time.monotonic())
+        if not flushed:
+            self._bar._flush_paint_and_swp()
 
     def _try_embed_taskbar(self):
+        self._last_reembed_ts = time.monotonic()
         taskbar = win32_utils.find_taskbar()
         if not taskbar:
             return
         try:
+            if not getattr(self, "_hwnd", 0) or not win32_utils.is_window_valid(self._hwnd):
+                self._recreate_native_window()
             r = win32_utils.get_rect(self._hwnd)
             tb_r = win32_utils.get_rect(taskbar)
-            if not r or not tb_r:
+            if not r or not tb_r or tb_r[2] <= tb_r[0] or tb_r[3] <= tb_r[1]:
                 return
             mon = win32_utils.get_monitor_info(taskbar)
             if mon:
@@ -375,6 +568,14 @@ class TaskbarWindow(QWidget):
                 sh = int(geo.height() * dpr) if geo else tb_r[3] - tb_r[1]
             host_geom = (-tb_r[0], -tb_r[1], max(sw, tb_r[2]), max(sh, tb_r[3]))
             host = getattr(self, "_host_hwnd", 0)
+            if host and (not win32_utils.is_window_valid(host) or win32_utils.get_parent(host) != taskbar):
+                if win32_utils.is_window_valid(host):
+                    try:
+                        win32_utils.destroy_host_window(host)
+                    except OSError:
+                        pass
+                host = 0
+                self._host_hwnd = 0
             if not host:
                 host = win32_utils.create_taskbar_host(taskbar, *host_geom)
                 if not host:
@@ -395,25 +596,33 @@ class TaskbarWindow(QWidget):
                 ex | win32_utils.WS_EX_TOOLWINDOW | win32_utils.WS_EX_NOACTIVATE)
             win32_utils.user32.SetParent(self._hwnd, host)
             self._embedded = True
+            self._embedded_taskbar = taskbar
+            self._embedded_tb_pid = win32_utils.get_taskbar_process_id()
+            topmost_timer = getattr(self, "_topmost_timer", None)
+            if topmost_timer is not None:
+                topmost_timer.setInterval(TOPMOST_EMBEDDED_MS)
             win32_utils.set_topmost_flag_child(host)
             self.setGeometry(r[0], r[1], r[2] - r[0], r[3] - r[1])
+            self._last_move_rect = (r[0], r[1], r[2] - r[0], r[3] - r[1])
             self._ensure_mapped(force_paint=True)
             QTimer.singleShot(0, self._flush_first_frame)
             QTimer.singleShot(150, self._flush_first_frame)
             QTimer.singleShot(350, self._flush_first_frame)
-            _rp_log("embed", host=host, pos=(r[0], r[1]),
+            _rp_log("embed", host=host, taskbar=taskbar, pos=(r[0], r[1]),
                     host_at=(-tb_r[0], -tb_r[1]), size=(sw, sh))
         except OSError as e:
             _rp_log("embederr", err=repr(e)[:120])
 
     def _flush_first_frame(self):
         """事件循环启动并 expose 后补一次强制首帧绘制与 DWM 重合成，确保分层窗立即可见且可命中。"""
+        if self._disposed:
+            return
         self._ensure_mapped(force_paint=True)
 
-    def _ensure_mapped(self, force_paint: bool = False):
+    def _ensure_mapped(self, force_paint: bool = False) -> bool:
         """修复 Qt 6 在 SetParent 挂入宿主窗口后误清 WA_Mapped 或首帧未提交像素的问题。"""
         if not self.isVisible():
-            return
+            return False
         need_fix = (
             not self.testAttribute(Qt.WidgetAttribute.WA_Mapped)
             or not self._bar.testAttribute(Qt.WidgetAttribute.WA_Mapped)
@@ -424,6 +633,8 @@ class TaskbarWindow(QWidget):
         if need_fix or force_paint:
             self._bar.repaint()
             self._bar._swp_frame(time.monotonic())
+            return True
+        return False
 
     def _prime_uia_blocking(self):
         result = []
@@ -472,12 +683,14 @@ class TaskbarWindow(QWidget):
         dark = theme.is_system_dark()
         if dark != self._last_dark:
             self._last_dark = dark
+            self._color_sample_ts = 0.0
             self._bar.apply_style()
             if self._panel.isVisible():
                 self._panel.popup(self._cfg, self._anchor_rect())
 
     def _on_theme_mode_changed(self, _mode: str):
         self._last_dark = theme.is_system_dark()
+        self._color_sample_ts = 0.0
         self._bar.apply_style()
         if self._panel.isVisible():
             self._panel.popup(self._cfg, self._anchor_rect())
@@ -563,17 +776,22 @@ class TaskbarWindow(QWidget):
                 self._animate_capsule(expand=False)
 
     def _on_bar_width_changed(self, w: int):
-        if w:
-            old_w = self._desired_w
-            need_reposition = (w != old_w)
-            self._desired_w = w
-            if (need_reposition and self.isVisible() and not self._bar.is_capsule_mode()
-                    and not self._shrunk and old_w and abs(w - self.width()) >= 6
-                    and (getattr(self, "_expand_anim", None) is None
-                         or self._expand_anim.state() != QVariantAnimation.State.Running)):
-                self._animate_width_to(w)
-            else:
-                self.reposition(force=need_reposition)
+        if not w:
+            return
+        old_w = self._desired_w
+        if w == old_w:
+            return
+        self._desired_w = w
+        dpr = win32_utils.get_system_dpi() / 96
+        dead_zone = int(8 * dpr)
+        if (self.isVisible() and not self._bar.is_capsule_mode()
+                and not self._shrunk and old_w and abs(w - self.width()) >= dead_zone
+                and (getattr(self, "_expand_anim", None) is None
+                     or self._expand_anim.state() != QVariantAnimation.State.Running)):
+            self._animate_width_to(w)
+        else:
+            force = self._bar.is_capsule_mode() or abs(w - self.width()) >= dead_zone
+            self.reposition(force=force)
 
     def _animate_width_to(self, target_w: int):
         """切换视图时右侧锚定平滑过渡常驻条宽度，避免宽度瞬间跳变。"""
@@ -648,9 +866,15 @@ class TaskbarWindow(QWidget):
     def _on_winevent(self, *args):
         now = time.monotonic()
         ev = args[1] if len(args) > 1 else 0
+        ev_hwnd = int(args[2]) if len(args) > 2 and args[2] else 0
+        if ev_hwnd and ev_hwnd in (getattr(self, "_hwnd", 0), getattr(self, "_host_hwnd", 0)):
+            return
         if ev in (0x8002, 0x8004):
             self._layout_event_ts = now
-        if now - self._last_event_reposition < 0.2:
+            min_gap = 0.35
+        else:
+            min_gap = 0.15
+        if now - self._last_event_reposition < min_gap:
             return
         self._last_event_reposition = now
         QTimer.singleShot(0, self.reposition)
@@ -667,6 +891,7 @@ class TaskbarWindow(QWidget):
 
         app.quit() 不经过 closeEvent，须由 aboutToQuit 兜底调用；幂等。
         """
+        self._disposed = True
         source_service = getattr(self, "_source_service", None)
         if source_service is not None:
             source_service.shutdown()
@@ -715,6 +940,7 @@ class TaskbarWindow(QWidget):
             self._cfg.update(cfg)
         theme.apply_theme_mode_from_cfg(self._cfg)
         self._last_dark = theme.is_system_dark()
+        self._color_sample_ts = 0.0
         self._bar.set_config(self._cfg)
         self._source_service.configure(self._cfg)
         self.apply_panel_font()

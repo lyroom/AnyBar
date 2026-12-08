@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import copy
+import weakref
 from typing import Any, Callable
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QObject, QSize, Qt, Slot
 from PySide6.QtWidgets import QFileDialog, QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from app.core import ai_icons
@@ -19,6 +20,20 @@ from .base import BaseSettingsPage
 
 THEME_MODE_KEYS = ("auto", "light", "dark")
 THEME_PRESET_KEYS = tokens.VALID_THEME_PRESETS
+
+
+class _AiIconSignalBridge(QObject):
+    """挂靠在设置弹窗 QObject 树上的弱引用桥接器，避免全局 AiIconService 持有已关闭弹窗引用。"""
+
+    def __init__(self, page: "AppearancePage", parent: QObject) -> None:
+        super().__init__(parent)
+        self._page_ref = weakref.ref(page)
+
+    @Slot(str)
+    def on_icon_ready(self, url: str) -> None:
+        page = self._page_ref()
+        if page is not None:
+            page._on_ai_icon_ready(url)
 
 
 class AppearancePage(BaseSettingsPage):
@@ -45,7 +60,7 @@ class AppearancePage(BaseSettingsPage):
         self._panel_card_entries: list[dict[str, Any]] = []
         self.ai_link_rows: list[dict[str, Any]] = []
         self._ai_links_box: QVBoxLayout | None = None
-        self._ai_icon_bound = False
+        self._ai_icon_bridge: _AiIconSignalBridge | None = None
 
     def build(self, ctx: SettingsFormContext) -> QWidget:
         self._ctx = ctx
@@ -460,9 +475,10 @@ class AppearancePage(BaseSettingsPage):
         for item in links:
             self.add_ai_link_row(item)
         svc = ai_icons.get_ai_icon_service()
-        if not self._ai_icon_bound:
-            svc.icon_ready.connect(self._on_ai_icon_ready)
-            self._ai_icon_bound = True
+        if self._ai_icon_bridge is None and self._ctx is not None:
+            bridge = _AiIconSignalBridge(self, parent=self._ctx.dialog)
+            svc.icon_ready.connect(bridge.on_icon_ready)
+            self._ai_icon_bridge = bridge
         svc.ensure_links(links)
 
     def collect(self, cfg: dict[str, Any]) -> None:
@@ -520,3 +536,17 @@ class AppearancePage(BaseSettingsPage):
             self.panel_cards_container.set_dark_scale(
                 dark, scale, self._ctx.metrics.panel_row_h, self._ctx.px(8)
             )
+
+    def cleanup(self) -> None:
+        bridge = self._ai_icon_bridge
+        self._ai_icon_bridge = None
+        if bridge is not None:
+            svc = ai_icons.get_ai_icon_service()
+            try:
+                svc.icon_ready.disconnect(bridge.on_icon_ready)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                bridge.deleteLater()
+            except RuntimeError:
+                pass

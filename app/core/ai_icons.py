@@ -308,7 +308,10 @@ class AiIconService(QObject):
         try:
             path = fetch_favicon_for_url(url, force=force)
             if path is not None:
-                self.icon_ready.emit(url)
+                try:
+                    self.icon_ready.emit(url)
+                except RuntimeError:
+                    pass
         finally:
             with self._lock:
                 self._in_flight.discard(slug)

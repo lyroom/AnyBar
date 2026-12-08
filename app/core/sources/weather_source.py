@@ -458,6 +458,7 @@ def weather_info_to_tiles(info: dict[str, Any]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------- 网络拉取
 
 _LOC_TTL_SEC = 6 * 3600
+_MAX_LOC_CACHE = 64
 _LOC_CACHE: dict[str, tuple[float, float, float, str]] = {}  # key -> (ts, lat, lon, name)
 
 
@@ -524,7 +525,14 @@ def _locate(city: str, timeout: float) -> tuple[float, float, str]:
         if lat is None or lon is None:
             raise RuntimeError("IP 定位失败")
 
-    _LOC_CACHE[key] = (time.time(), lat, lon, name)
+    now_ts = time.time()
+    if len(_LOC_CACHE) >= _MAX_LOC_CACHE:
+        expired = [k for k, v in _LOC_CACHE.items() if now_ts - v[0] >= _LOC_TTL_SEC]
+        for k in expired:
+            _LOC_CACHE.pop(k, None)
+        while len(_LOC_CACHE) >= _MAX_LOC_CACHE:
+            _LOC_CACHE.pop(next(iter(_LOC_CACHE)), None)
+    _LOC_CACHE[key] = (now_ts, lat, lon, name)
     return lat, lon, name
 
 

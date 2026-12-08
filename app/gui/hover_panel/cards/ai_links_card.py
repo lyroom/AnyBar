@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, QUrl
+import weakref
+
+from PySide6.QtCore import QObject, QRectF, Qt, QUrl, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import QGridLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
@@ -119,6 +121,20 @@ class AiLinkTile(InnerTile):
         v.addWidget(name_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
 
 
+class _CardIconSignalBridge(QObject):
+    """挂靠在卡片 QWidget 上的弱引用桥接器，卡片重绘重建或浮窗销毁时自动断开全局信号。"""
+
+    def __init__(self, card_ctrl: "AiLinksPanelCard", parent: QObject) -> None:
+        super().__init__(parent)
+        self._card_ref = weakref.ref(card_ctrl)
+
+    @Slot(str)
+    def on_icon_ready(self, url: str) -> None:
+        ctrl = self._card_ref()
+        if ctrl is not None:
+            ctrl._on_icon_ready(url)
+
+
 class AiLinksPanelCard(BasePanelCard):
     """AI 快捷入口卡片控制器：展示已启用的 AI 网页真实图标网格，支持单击直达与一键全开。"""
 
@@ -128,9 +144,17 @@ class AiLinksPanelCard(BasePanelCard):
         self.card: QWidget | None = None
         self.tiles: list[AiLinkTile] = []
         self.open_all_btn: QPushButton | None = None
-        self._icon_signal_bound = False
+        self._icon_bridge: _CardIconSignalBridge | None = None
 
     def reset(self) -> None:
+        bridge = self._icon_bridge
+        self._icon_bridge = None
+        if bridge is not None:
+            svc = ai_icons.get_ai_icon_service()
+            try:
+                svc.icon_ready.disconnect(bridge.on_icon_ready)
+            except (RuntimeError, TypeError):
+                pass
         self.card = None
         self.tiles = []
         self.open_all_btn = None
@@ -158,17 +182,16 @@ class AiLinksPanelCard(BasePanelCard):
         if not active_links:
             return None
 
-        svc = ai_icons.get_ai_icon_service()
-        if not self._icon_signal_bound:
-            svc.icon_ready.connect(self._on_icon_ready)
-            self._icon_signal_bound = True
-        svc.ensure_links(active_links)
-
         dark, scale = ctx.dark, ctx.scale
         t = tokens.get_tokens(dark)
         sp = lambda v, lo=1: tokens.spx(v, scale, lo=lo)
 
         card = TierCard(dark, scale)
+        svc = ai_icons.get_ai_icon_service()
+        bridge = _CardIconSignalBridge(self, parent=card)
+        svc.icon_ready.connect(bridge.on_icon_ready)
+        self._icon_bridge = bridge
+        svc.ensure_links(active_links)
         v = QVBoxLayout(card)
         v.setContentsMargins(sp(14, 10), sp(10, 7), sp(14, 10), sp(11, 8))
         v.setSpacing(sp(8, 5))

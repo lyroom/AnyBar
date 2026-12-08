@@ -22,6 +22,7 @@ _PX_RE = re.compile(r"\{\{\s*px:([0-9]+(?:\.[0-9]+)?)\s*\}\}")
 
 _RAW_TEMPLATE_CACHE: dict[str, str] = {}
 _COMPILED_CACHE: dict[tuple[Any, ...], str] = {}
+_MAX_COMPILED_CACHE = 64
 
 
 def qss_dir() -> Path:
@@ -121,6 +122,8 @@ def compile_qss(
         return cached
     raw = load_template(name)
     compiled = compile_template_text(raw, dark=dark, scale=scale, extra=extra)
+    while len(_COMPILED_CACHE) >= _MAX_COMPILED_CACHE:
+        _COMPILED_CACHE.pop(next(iter(_COMPILED_CACHE)), None)
     _COMPILED_CACHE[cache_key] = compiled
     return compiled
 

@@ -84,14 +84,17 @@ def compute_battery_badges_layout(bar: BarWidget, w: int, h: float):
     bolt_slot = 10.5 * s
     item_gap = 15.0 * s
 
+    pct_slot_w = float(fm_val.horizontalAdvance("100%"))
     badge_specs = []
     for q in devices:
         pct = int(q.get("percent", round(float(q.get("ratio", 0.0)) * 100)))
         val_txt = f"{max(0, min(100, pct))}%"
         charging = bool(q.get("charging", False))
         tw = float(fm_val.horizontalAdvance(val_txt))
-        bw = ring_d + ring_text_gap + (bolt_slot if charging else 0.0) + tw + 3.0 * s
-        badge_specs.append((q, val_txt, charging, tw, bw))
+        # 按 "100%" 预留稳定数字槽位，避免电量在 9% <-> 10% 或 99% <-> 100% 变化时触发条宽抖动
+        tw_slot = max(tw, pct_slot_w)
+        bw = ring_d + ring_text_gap + (bolt_slot if charging else 0.0) + tw_slot + 3.0 * s
+        badge_specs.append((q, val_txt, charging, tw_slot, bw))
 
     total_content = sum(b[4] for b in badge_specs) + item_gap * (n - 1)
     total = total_content + outer_pad * 2.0

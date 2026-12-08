@@ -292,6 +292,7 @@ def bento_palette(dark: bool) -> dict:
 # ── 下拉箭头图元缓存 ────────────────────────────────────────────────────────
 
 _combo_arrow_cache: dict[tuple[str, bool, float], tuple[str, int, int]] = {}
+_MAX_COMBO_ARROW_CACHE = 32
 
 
 def combo_arrow_url(dark: bool, scale: float | None = None) -> tuple[str, int, int]:
@@ -329,6 +330,8 @@ def combo_arrow_url(dark: bool, scale: float | None = None) -> tuple[str, int, i
     except OSError:
         url = ""
     result = (url, w, h)
+    while len(_combo_arrow_cache) >= _MAX_COMBO_ARROW_CACHE:
+        _combo_arrow_cache.pop(next(iter(_combo_arrow_cache)), None)
     _combo_arrow_cache[key] = result
     return result
 

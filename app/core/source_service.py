@@ -168,13 +168,15 @@ class SourceService(QObject):
                     continue
                 self._busy_sources.add(s_id)
 
-            self._schedules.setdefault(s_id, {})["last_run_ts"] = time.time()
+            sched = self._schedules.setdefault(s_id, {})
+            prev_last_run = float(sched.get("last_run_ts", 0.0))
+            sched["last_run_ts"] = time.time()
 
-            if reg.info.kind == "local":
-                # 本地高频源无网络 IO，直接同步运行（耗时 < 5ms）
+            # 仅首次启动预热纯内存系统源时同步执行（保证首帧即有数据）；
+            # 后续周期轮询及带子进程的本地源（如 git status）一律走后台线程，避免阻塞任务栏 60fps 跑马灯。
+            if reg.info.kind == "local" and s_id == "system" and prev_last_run <= 0.0:
                 self._run_source_sync(reg)
             else:
-                # 远程网络源放入工作线程执行，避免阻塞 UI
                 threading.Thread(
                     target=self._run_source_async,
                     args=(reg,),

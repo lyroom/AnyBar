@@ -10,8 +10,26 @@ user32.GetDC.argtypes = [wintypes.HWND]
 user32.GetDC.restype = wintypes.HDC
 user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
 user32.ReleaseDC.restype = ctypes.c_int
+user32.InvalidateRect.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.BOOL]
+user32.InvalidateRect.restype = wintypes.BOOL
 gdi32.GetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
 gdi32.GetPixel.restype = wintypes.COLORREF
+gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+gdi32.CreateCompatibleDC.restype = wintypes.HDC
+gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+gdi32.SelectObject.restype = wintypes.HGDIOBJ
+gdi32.BitBlt.argtypes = [
+    wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+]
+gdi32.BitBlt.restype = wintypes.BOOL
+gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+gdi32.DeleteObject.restype = wintypes.BOOL
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
+gdi32.DeleteDC.restype = wintypes.BOOL
+SRCCOPY = 0x00CC0020
 
 
 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
@@ -77,6 +95,12 @@ user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT,
 user32.DefWindowProcW.restype = ctypes.c_longlong
 user32.DestroyWindow.argtypes = [wintypes.HWND]
 user32.DestroyWindow.restype = wintypes.BOOL
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.restype = wintypes.BOOL
+user32.GetParent.argtypes = [wintypes.HWND]
+user32.GetParent.restype = wintypes.HWND
+user32.UnhookWinEvent.argtypes = [wintypes.HANDLE]
+user32.UnhookWinEvent.restype = wintypes.BOOL
 user32.RedrawWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.HANDLE, wintypes.UINT]
 user32.RedrawWindow.restype = wintypes.BOOL
 
@@ -123,6 +147,26 @@ def get_rect(hwnd):
     if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
         return None
     return (rect.left, rect.top, rect.right, rect.bottom)
+
+
+def is_window_valid(hwnd) -> bool:
+    """检查 Win32 窗口句柄是否仍然有效（防止 explorer 重启后操作已销毁句柄）。"""
+    if not hwnd:
+        return False
+    try:
+        return bool(user32.IsWindow(int(hwnd)))
+    except OSError:
+        return False
+
+
+def get_parent(hwnd) -> int:
+    """获取窗口的父窗口句柄（无父窗口或句柄失效时返回 0）。"""
+    if not hwnd:
+        return 0
+    try:
+        return int(user32.GetParent(int(hwnd)) or 0)
+    except OSError:
+        return 0
 
 
 def embed_in_taskbar(bar_hwnd, taskbar_hwnd):
@@ -179,15 +223,37 @@ def destroy_host_window(hwnd):
     user32.DestroyWindow(hwnd)
 
 
-def invalidate_taskbar(taskbar_hwnd=None):
-    """通知 Shell_TrayWnd 及其子窗口重绘暴露区域，消除胶囊收缩或移动后的背景残影。"""
+def invalidate_taskbar(taskbar_hwnd=None, dirty_rect_screen=None):
+    """通知 Shell_TrayWnd 重绘暴露区域，消除胶囊收缩或移动后的背景残影。
+
+    若传入 dirty_rect_screen=(l, t, r, b)（物理屏幕坐标），则换算为任务栏客户区局部矩形
+    仅重绘脏区，避免每次移动都触发整条任务栏及全部 XAML 子按钮全量重绘。
+    """
     if not taskbar_hwnd:
         taskbar_hwnd = find_taskbar()
-    if not taskbar_hwnd:
+    if not taskbar_hwnd or not is_window_valid(taskbar_hwnd):
         return
     try:
         # RDW_INVALIDATE(0x1) | RDW_ERASE(0x4) | RDW_ALLCHILDREN(0x80)
-        user32.RedrawWindow(taskbar_hwnd, None, None, 0x0001 | 0x0004 | 0x0080)
+        flags = 0x0001 | 0x0004 | 0x0080
+        if dirty_rect_screen is not None:
+            tb = get_rect(taskbar_hwnd)
+            if tb:
+                tb_l, tb_t, tb_r, tb_b = tb
+                tb_w = tb_r - tb_l
+                tb_h = tb_b - tb_t
+                if tb_w > 0 and tb_h > 0:
+                    dl, dt, dr, db = dirty_rect_screen
+                    rc = wintypes.RECT(
+                        max(0, int(dl) - tb_l),
+                        max(0, int(dt) - tb_t),
+                        min(tb_w, int(dr) - tb_l),
+                        min(tb_h, int(db) - tb_t),
+                    )
+                    if rc.right > rc.left and rc.bottom > rc.top:
+                        user32.RedrawWindow(taskbar_hwnd, ctypes.byref(rc), None, flags)
+                    return
+        user32.RedrawWindow(taskbar_hwnd, None, None, flags)
     except OSError:
         pass
 
@@ -348,12 +414,15 @@ def taskbar_auto_hidden(tb_rect, screen_w, screen_h, monitor_rect=None):
 
 _UIA_PS = """
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$tb=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ClassNameProperty,'Shell_TrayWnd'))
+$ae=[System.Windows.Automation.AutomationElement]
+$pc=[System.Windows.Automation.PropertyCondition]
+$tb=$ae::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$pc::new($ae::ClassNameProperty,'Shell_TrayWnd'))
 if(-not $tb){Write-Output '0 0 0';exit}
 $tbr=$tb.Current.BoundingRectangle
-$a=$tb.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+$cond=[System.Windows.Automation.OrCondition]::new($pc::new($ae::ClassNameProperty,'Taskbar.TaskListButtonAutomationPeer'),$pc::new($ae::ClassNameProperty,'TrayNotifyWnd'),$pc::new($ae::ClassNameProperty,'ReBarWindow32'))
+$a=$tb.FindAll([System.Windows.Automation.TreeScope]::Descendants,$cond)
 $ir=0.0;$tl=0.0;$rr=0.0
-foreach($e in $a){$c=$e.Current;$r=$c.BoundingRectangle;if($c.ClassName -eq 'Taskbar.TaskListButtonAutomationPeer' -and -not $r.IsEmpty -and $r.Top -ge $tbr.Top - 2 -and $r.Bottom -le $tbr.Bottom + 2 -and $r.Right -gt $ir){$ir=[double]$r.Right}if($c.ClassName -eq 'TrayNotifyWnd' -and -not $r.IsEmpty){$tl=[double]$r.Left}if($c.ClassName -eq 'ReBarWindow32' -and -not $r.IsEmpty){$rr=[double]$r.Right}}
+foreach($e in $a){$c=$e.Current;$r=$c.BoundingRectangle;if($c.ClassName -eq 'Taskbar.TaskListButtonAutomationPeer' -and -not $r.IsEmpty -and $r.Top -ge $tbr.Top - 2 -and $r.Bottom -le $tbr.Bottom + 2 -and $r.Right -gt $ir){$ir=[double]$r.Right}elseif($c.ClassName -eq 'TrayNotifyWnd' -and -not $r.IsEmpty){$tl=[double]$r.Left}elseif($c.ClassName -eq 'ReBarWindow32' -and -not $r.IsEmpty){$rr=[double]$r.Right}}
 Write-Output ($ir.ToString()+' '+$tl.ToString()+' '+$rr.ToString())
 """
 
@@ -469,6 +538,7 @@ def get_taskbar_edge(tb_rect, monitor_info):
     return "bottom"
 
 WINEVENT_OUTOFCONTEXT = 0x0000
+WINEVENT_SKIPOWNPROCESS = 0x0002
 EVENT_SYSTEM_FOREGROUND = 0x0003
 EVENT_OBJECT_SHOW = 0x8002
 EVENT_OBJECT_REORDER = 0x8004
@@ -479,10 +549,23 @@ WinEventProcType = ctypes.WINFUNCTYPE(
 
 _winevent_hook_handle = None
 _winevent_proc_ref = None
+_winevent_hook_handles = []
+_winevent_tb_pid = 0
+
+
+def get_taskbar_process_id() -> int:
+    """获取系统任务栏 Shell_TrayWnd 所属进程 ID（通常为 explorer.exe）。"""
+    tb = find_taskbar()
+    if not tb:
+        return 0
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(tb, ctypes.byref(pid))
+    return int(pid.value)
 
 
 def install_winevent_hook(callback):
-    global _winevent_hook_handle, _winevent_proc_ref, _winevent_hook_handles
+    global _winevent_hook_handle, _winevent_proc_ref, _winevent_hook_handles, _winevent_tb_pid
+    uninstall_winevent_hook()
     try:
         user32.SetWinEventHook.restype = wintypes.HANDLE
         user32.SetWinEventHook.argtypes = [
@@ -491,8 +574,18 @@ def install_winevent_hook(callback):
         proc = WinEventProcType(callback)
         _winevent_proc_ref = proc
         _winevent_hook_handles = []
-        for ev in (EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER):
-            h = user32.SetWinEventHook(ev, ev, 0, proc, 0, 0, WINEVENT_OUTOFCONTEXT)
+        flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
+        tb_pid = get_taskbar_process_id()
+        _winevent_tb_pid = tb_pid
+        # 前台切换需监听全系统（用于全屏自动隐藏）；
+        # OBJECT_SHOW / OBJECT_REORDER 仅绑定任务栏进程，避免 Chrome/IDE/微信等全系统控件风暴触发高频 UIA 卡顿。
+        hook_specs = (
+            (EVENT_SYSTEM_FOREGROUND, 0),
+            (EVENT_OBJECT_SHOW, tb_pid),
+            (EVENT_OBJECT_REORDER, tb_pid),
+        )
+        for ev, target_pid in hook_specs:
+            h = user32.SetWinEventHook(ev, ev, 0, proc, target_pid, 0, flags)
             if h:
                 _winevent_hook_handles.append(h)
         _winevent_hook_handle = _winevent_hook_handles[0] if _winevent_hook_handles else 0
@@ -502,7 +595,7 @@ def install_winevent_hook(callback):
 
 
 def uninstall_winevent_hook():
-    global _winevent_hook_handle, _winevent_proc_ref, _winevent_hook_handles
+    global _winevent_hook_handle, _winevent_proc_ref, _winevent_hook_handles, _winevent_tb_pid
     for h in (getattr(sys.modules[__name__], "_winevent_hook_handles", None) or []):
         try:
             user32.UnhookWinEvent(h)
@@ -511,20 +604,59 @@ def uninstall_winevent_hook():
     _winevent_hook_handles = []
     _winevent_hook_handle = None
     _winevent_proc_ref = None
+    _winevent_tb_pid = 0
+
+def swp_frame_changed(hwnd):
+    """强制 DWM 重合成跨进程 SetParent 子窗口（每帧热路径）。
+
+    调用方已同步完成 repaint() 将像素刷入重定向表面，此处仅需 SWP_FRAMECHANGED
+    通知 DWM 重合成，不再追加 InvalidateRect 以避免每帧重复执行第二次完整 paintEvent。
+    """
+    user32.SetWindowPos(
+        hwnd, 0, 0, 0, 0, 0,
+        SWP_NOSIZE | SWP_NOMOVE | 0x0004 | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    )
+
 
 def sample_taskbar_bg_color(bar_rect):
-    x0, y0, x1, y1 = bar_rect
+    """采样条上下 3px 边距带的任务栏背景色。
+
+    使用单次 BitBlt 抓取极小内存位图后在内存 DC 内取点，避免连续多次
+    GetPixel(GetDC(None)) 触发多次 DWM/GPU 管线同步阻塞。
+    """
+    x0, y0, x1, y1 = int(bar_rect[0]), int(bar_rect[1]), int(bar_rect[2]), int(bar_rect[3])
     hdc = user32.GetDC(None)
     if not hdc:
         return None
+    mem_dc = None
+    hbmp = None
+    old_obj = None
     try:
         w = max(1, x1 - x0)
+        top_y = y0 - 3
+        bot_y = y1 + 3
+        cap_y0 = min(top_y, bot_y)
+        cap_h = max(1, abs(bot_y - top_y) + 1)
+
+        src_dc = hdc
+        off_x = 0
+        off_y = 0
+        mem_dc = gdi32.CreateCompatibleDC(hdc)
+        if mem_dc:
+            hbmp = gdi32.CreateCompatibleBitmap(hdc, w, cap_h)
+            if hbmp:
+                old_obj = gdi32.SelectObject(mem_dc, hbmp)
+                if gdi32.BitBlt(mem_dc, 0, 0, w, cap_h, hdc, x0, cap_y0, SRCCOPY):
+                    src_dc = mem_dc
+                    off_x = x0
+                    off_y = cap_y0
+
         cols = (int(x0 + w * 0.25), int(x0 + w * 0.5), int(x0 + w * 0.75))
         rows = {}
-        for tag, ys in (("top", y0 - 3), ("bot", y1 + 3)):
+        for tag, ys in (("top", top_y), ("bot", bot_y)):
             pts = []
             for x in cols:
-                c = gdi32.GetPixel(hdc, x, ys)
+                c = gdi32.GetPixel(src_dc, x - off_x, ys - off_y)
                 if c in (0xFFFFFFFF, 0):
                     continue
                 pts.append((c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF))
@@ -541,6 +673,12 @@ def sample_taskbar_bg_color(bar_rect):
             return next(iter(rows.values()))
         return None
     finally:
+        if mem_dc and old_obj:
+            gdi32.SelectObject(mem_dc, old_obj)
+        if hbmp:
+            gdi32.DeleteObject(hbmp)
+        if mem_dc:
+            gdi32.DeleteDC(mem_dc)
         user32.ReleaseDC(None, hdc)
 
 

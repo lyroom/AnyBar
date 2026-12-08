@@ -307,6 +307,7 @@ class TodoPanelCard(BasePanelCard):
         self.populate_items(ctx.panel, dark, scale, todos)
 
         v.addWidget(ctx.panel._add_input)
+        ctx.panel._add_input.show()
         return card
 
     def populate_items(self, panel, dark: bool, scale: float, todos) -> None:

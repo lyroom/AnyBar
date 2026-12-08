@@ -18,7 +18,7 @@ from app.core import tiles
 from app.core.logger import get_logger
 from app.gui.widgets import motion
 from app.platform import win32_utils
-from app.styles import theme, tokens
+from app.styles import ai_icon_cache, theme, tokens
 
 from .menu_builder import BarContextMenuBuilder, compute_menu_popup_pos, resolve_menu_popup_pos
 from .views import (
@@ -46,7 +46,9 @@ from .views.shared_painters import (
 from .views.tiles_view import compute_tiles_layout, tile_display_value
 from .views.weather_view import format_weather_texts, weather_metrics, weather_temp_text
 
-TICK_MS = 25  # 40 FPS，兼顾小字号跑马灯丝滑度与能耗
+TICK_MS = 16  # 60 FPS 精确帧步进，对齐 60/120Hz 刷新率消除 25ms 拍频抖动
+IDLE_TICK_MS = 100  # 无动画静止态自动降频，降低空转唤醒能耗
+MAX_TICK_DT = 0.05  # 防止 OS 瞬时调度尖峰造成单帧大跳格
 SCROLL_SEP = "   \u00b7   "
 FADE_PX = 16.0
 HOVER_FADE_MS = float(tokens.MOTION["fast"])
@@ -131,6 +133,8 @@ class BarWidget(QWidget):
         self._scale = 1.0
         self._row2_pm = None
         self._row2_pm_key = None
+        self._row2_strip_pm = None
+        self._row2_strip_key = None
         self._update_cached_text_widths()
         self._last_view_toggle = 0.0
         self._view_anim_progress = 1.0
@@ -141,10 +145,15 @@ class BarWidget(QWidget):
         self._weather_phase = 0.0
         self._ring_display: dict[str, float] = {}
         self._ring_targets: dict[str, float] = {}
+        self._last_emitted_width: int = 0
         self._quota_state = None
         self._source_tiles: dict[str, list[dict]] = {}
         self._ai_hitboxes: list[tuple[QRectF, dict]] = []
         self._hovered_ai_idx: int = -1
+        self._cached_active_ai_links: list[dict] = active_ai_links(cfg)
+        self._sched_snap_ts: float = 0.0
+        self._sched_snap_item = None
+        self._sched_snap_ratio: float = 0.0
 
         self._cached_row1_w = 0
         self._cached_row2_w = 0
@@ -160,6 +169,7 @@ class BarWidget(QWidget):
         self._paint_stall_fails = 0
 
         self._tick_timer = QTimer(self)
+        self._tick_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._tick_timer.setInterval(TICK_MS)
         self._tick_timer.timeout.connect(self._tick)
         self._tick_timer.start()
@@ -221,22 +231,39 @@ class BarWidget(QWidget):
                 self._cached_has_urgent = False
         return bool(self._cached_has_urgent)
 
+    def _refresh_active_ai_links(self) -> list[dict]:
+        self._cached_active_ai_links = active_ai_links(self._cfg)
+        return self._cached_active_ai_links
+
+    def _active_ai_links(self) -> list[dict]:
+        return self._cached_active_ai_links
+
     def set_config(self, cfg: dict) -> None:
         self._invalidate_view_cache()
         self._cfg = cfg
+        self._sched_snap_ts = 0.0
+        self._refresh_active_ai_links()
         self._prefetch_ai_icons()
         self.apply_style()
         self.refresh_content()
         self._sync_auto_rotate_timer(reset=True)
 
     def _prefetch_ai_icons(self) -> None:
-        links = active_ai_links(self._cfg)
+        links = self._active_ai_links()
         if links:
             self._ai_icon_svc.ensure_links(links)
 
+    def _flush_paint_and_swp(self) -> None:
+        """同步提交一次绘制并触发 DWM 重合成（控件不可见时退化为 update）。"""
+        if self.isVisible():
+            self.repaint()
+            self._swp_frame(time.monotonic())
+        else:
+            self.update()
+
     def _on_ai_icon_ready(self, _url: str) -> None:
-        self.update()
-        self._swp_frame(time.monotonic())
+        ai_icon_cache.clear_cache()
+        self._flush_paint_and_swp()
 
     def is_ai_view(self) -> bool:
         return self.current_view() == VIEW_AI
@@ -249,12 +276,12 @@ class BarWidget(QWidget):
             return False
         if not bool(self._cfg.get("style", {}).get("showAiDockOnBar", True)):
             return False
-        return bool(active_ai_links(self._cfg))
+        return bool(self._active_ai_links())
 
     def _inline_ai_dock_width(self, h: float | None = None, dpr: float | None = None) -> int:
         if not self.show_ai_dock_inline():
             return 0
-        links = active_ai_links(self._cfg)
+        links = self._active_ai_links()
         if not links:
             return 0
         scale = float(dpr if dpr is not None else (self._scale or 1.0))
@@ -274,19 +301,54 @@ class BarWidget(QWidget):
             return w - dock_w
         return w
 
+    def _emit_width_if_changed(self, force: bool = False) -> None:
+        w = self.desired_width()
+        if force or w != self._last_emitted_width:
+            self._last_emitted_width = w
+            self.content_width_changed.emit(w)
+
+    def _prune_ring_state(self, prefix: str = "", active_keys: set[str] | None = None, max_total: int = 64) -> None:
+        """回收已失效的进度条/圆环平滑动画缓存键，防止长时间运行与设备热插拔导致字典无限增长。"""
+        if prefix and active_keys is not None:
+            for d in (self._ring_targets, self._ring_display):
+                stale = [k for k in d if k.startswith(prefix) and k not in active_keys]
+                for k in stale:
+                    d.pop(k, None)
+        for d in (self._ring_targets, self._ring_display):
+            while len(d) > max_total:
+                oldest = next(iter(d))
+                d.pop(oldest, None)
+
     def set_quota_state(self, state) -> None:
         self._invalidate_view_cache()
         self._quota_state = state
         self._urgent_pulse_until = time.monotonic() + 3.0
+        active_quota_keys = {
+            f"quota:{q.get('id') or q.get('name') or idx}"
+            for idx, q in enumerate(self._valid_quotas()[:4])
+        }
+        self._prune_ring_state("quota:", active_quota_keys)
         self.refresh_content()
         self._sync_auto_rotate_timer(reset=False)
 
     def set_source_tiles(self, source_id: str, tile_list: list[dict]) -> None:
         self._invalidate_view_cache()
-        self._source_tiles[source_id] = list(tile_list or [])
+        items = list(tile_list or [])
+        self._source_tiles[source_id] = items
+        if source_id == "system":
+            active_sys = {
+                f"sys:{q.get('id') or q.get('name') or idx}"
+                for idx, q in enumerate(items[:3])
+            }
+            self._prune_ring_state("sys:", active_sys)
+        elif source_id == "battery":
+            active_bat = {
+                f"battery:{q.get('device_key') or q.get('id') or idx}"
+                for idx, q in enumerate(items[:4])
+            }
+            self._prune_ring_state("battery:", active_bat)
         if self.is_tiles_view() or self.is_battery_view() or self.is_weather_view() or self.is_capsule_mode():
             self.refresh_content()
-            self.content_width_changed.emit(self.desired_width())
         self._sync_auto_rotate_timer(reset=False)
 
     def set_taskbar_color(self, rgb) -> None:
@@ -294,11 +356,26 @@ class BarWidget(QWidget):
             self._tb_color = rgb
             self.update()
 
+    def _wake_tick(self) -> None:
+        """有动画需求时立刻切回 60 FPS 精确帧定时器。"""
+        timer = getattr(self, "_tick_timer", None)
+        if timer is None or self._animations_suspended:
+            return
+        if timer.interval() != TICK_MS:
+            timer.setInterval(TICK_MS)
+            self._last_ts = time.monotonic()
+
+    def _set_tick_interval(self, interval_ms: int) -> None:
+        timer = getattr(self, "_tick_timer", None)
+        if timer is not None and timer.interval() != interval_ms:
+            timer.setInterval(interval_ms)
+
     def set_hover(self, h: bool) -> None:
         if h != self._hover:
             self._hover = h
             if h:
                 self._hover_sheen = -0.35
+            self._wake_tick()
             self.update()
             self._sync_auto_rotate_timer(reset=not h)
 
@@ -326,9 +403,9 @@ class BarWidget(QWidget):
         if getattr(self, "_capsule_collapsed", False) != bool(collapsed):
             self._capsule_collapsed = bool(collapsed)
             self._view_anim_progress = 0.0
-            self.update()
-            self._swp_frame(time.monotonic())
-            self.content_width_changed.emit(self.desired_width())
+            self._wake_tick()
+            self._flush_paint_and_swp()
+            self._emit_width_if_changed(force=True)
             self._sync_auto_rotate_timer(reset=not self._capsule_collapsed)
 
     def suspend_animations(self) -> None:
@@ -345,6 +422,7 @@ class BarWidget(QWidget):
         self._last_paint_mono = time.monotonic()
         self._paint_stall = 0
         self._paint_stall_fails = 0
+        self._set_tick_interval(TICK_MS)
         if not self._tick_timer.isActive():
             self._tick_timer.start()
         self._update_glow()
@@ -364,6 +442,8 @@ class BarWidget(QWidget):
 
     def toggle_pause(self) -> bool:
         self._paused = not self._paused
+        if not self._paused:
+            self._wake_tick()
         return self._paused
 
     def is_paused(self) -> bool:
@@ -395,8 +475,7 @@ class BarWidget(QWidget):
         if (new_row1, new_row2) == (self._row1, self._row2):
             return
         self._row1, self._row2 = new_row1, new_row2
-        self.update()
-        self._swp_frame(time.monotonic())
+        self._flush_paint_and_swp()
 
     # ── 样式、字体与排版度量 ──────────────────────────────────────────────────
 
@@ -431,6 +510,8 @@ class BarWidget(QWidget):
         self._synced_font_sig = None
         self._row2_pm = None
         self._row2_pm_key = None
+        self._row2_strip_pm = None
+        self._row2_strip_key = None
         self._speed = max(1.0, float(style.get("scrollSpeed", 30))) * scale
         self._gap = max(20.0, float(style.get("gapPx", 90))) * scale
         self._rest_sec = max(0.0, float(style.get("scrollPauseSec", 8)))
@@ -448,8 +529,9 @@ class BarWidget(QWidget):
         self._sync_schedule_fonts(self._effective_bar_height())
         self._update_cached_text_widths()
         self._reset_scroll()
+        self._wake_tick()
         self.update()
-        self.content_width_changed.emit(self.desired_width())
+        self._emit_width_if_changed()
 
     def _effective_bar_height(self) -> int:
         max_bar_h = int(96 * self._scale)
@@ -489,6 +571,9 @@ class BarWidget(QWidget):
         self._font_row2 = f2
         self._row2_pm = None
         self._row2_pm_key = None
+        self._row2_strip_pm = None
+        self._row2_strip_key = None
+        self._update_cached_text_widths()
 
     def _reset_scroll(self) -> None:
         self._offset = 0.0
@@ -707,8 +792,7 @@ class BarWidget(QWidget):
             self._ring_display[k] = 0.06
         if persist:
             config_mod.save_config(self._cfg)
-        new_w = self.desired_width()
-        self.content_width_changed.emit(new_w)
+        self._emit_width_if_changed(force=True)
         self.refresh_content()
         self._sync_auto_rotate_timer(reset=True)
 
@@ -724,6 +808,8 @@ class BarWidget(QWidget):
         self._ring_targets[key] = tgt
         if key not in self._ring_display:
             self._ring_display[key] = tgt
+            if len(self._ring_targets) > 64 or len(self._ring_display) > 64:
+                self._prune_ring_state(max_total=64)
             return tgt
         return self._ring_display[key]
 
@@ -745,15 +831,16 @@ class BarWidget(QWidget):
         return base_w + dock_w
 
     def refresh_content(self) -> None:
+        self._sched_snap_ts = 0.0
         new_row1, new_row2 = self.current_texts()
         if (new_row1, new_row2) != (self._row1, self._row2):
             self._row1, self._row2 = new_row1, new_row2
             self._update_cached_text_widths()
             self._reset_scroll()
         self._update_glow()
-        self.update()
-        self._swp_frame(time.monotonic())
-        self.content_width_changed.emit(self.desired_width())
+        self._wake_tick()
+        self._flush_paint_and_swp()
+        self._emit_width_if_changed()
 
     def _update_glow(self) -> None:
         if self._focus_until and time.monotonic() < self._focus_until:
@@ -809,7 +896,7 @@ class BarWidget(QWidget):
         if self._last_ts is None:
             self._last_ts = now
             return
-        dt = now - self._last_ts
+        dt = min(MAX_TICK_DT, max(0.0, now - self._last_ts))
         self._last_ts = now
 
         hover_target = 1.0 if self._hover else 0.0
@@ -866,40 +953,42 @@ class BarWidget(QWidget):
             text_w = self._cached_row2_w
 
             if text_w > avail:
+                just_woke_rest = False
                 if self._rest_until and now >= self._rest_until:
                     self._rest_until = 0.0
+                    just_woke_rest = True
                 if not self._rest_until:
                     loop = text_w + self._gap
-                    self._offset += self._speed * dt
+                    step_dt = min(dt, TICK_MS / 1000.0) if just_woke_rest else dt
+                    self._offset += self._speed * step_dt
                     if self._offset >= loop:
                         self._offset = 0.0
                         self._rest_until = now + self._rest_sec
                     animating = True
 
         if animating:
+            self._set_tick_interval(TICK_MS)
             self.repaint()
             self._paint_watchdog(now)
             self._swp_frame(now)
+        else:
+            rest_soon = bool(self._rest_until and (self._rest_until - now) <= 0.18)
+            self._set_tick_interval(TICK_MS if rest_soon else IDLE_TICK_MS)
 
     def _swp_frame(self, now: float) -> None:
         """强制 DWM 重合成跨进程 SetParent 子窗口（严禁移除，详见设计文档 §4.3）。"""
         try:
-            import ctypes
             top = self.window()
             if top is not None and int(top.winId()) and not os.environ.get("TOUCHBAR_NO_SWP"):
-                swp_flags = 0x1 | 0x2 | 0x4 | 0x10 | 0x20
                 hwnd = int(top.winId())
-                if now - getattr(self, "_swp_log_ts", 0.0) > 2.0:
+                log_debug = _tick_logger.isEnabledFor(logging.DEBUG)
+                should_log = log_debug and (now - getattr(self, "_swp_log_ts", 0.0) > 2.0)
+                if should_log:
                     self._swp_log_ts = now
-                    r = (ctypes.c_long * 4)()
-                    ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(r))
-                    _tick_log("swp_pre", r=tuple(r))
-                ctypes.windll.user32.InvalidateRect(hwnd, None, False)
-                ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, swp_flags)
-                if now - getattr(self, "_swp_log_ts", 0.0) < 0.05:
-                    r = (ctypes.c_long * 4)()
-                    ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(r))
-                    _tick_log("swp_post", r=tuple(r))
+                    _tick_log("swp_pre", r=win32_utils.get_rect(hwnd))
+                win32_utils.swp_frame_changed(hwnd)
+                if should_log:
+                    _tick_log("swp_post", r=win32_utils.get_rect(hwnd))
         except Exception:
             pass
 
@@ -1009,7 +1098,7 @@ class BarWidget(QWidget):
             self._ai_hitboxes = paint_ai_dock(
                 painter,
                 dock_r,
-                active_ai_links(self._cfg),
+                self._active_ai_links(),
                 dark=theme.is_system_dark(),
                 scale=self._scale,
                 hovered_idx=self._hovered_ai_idx,
@@ -1046,8 +1135,7 @@ class BarWidget(QWidget):
             else:
                 self.setCursor(Qt.CursorShape.ArrowCursor)
                 self.setToolTip("")
-            self.update()
-            self._swp_frame(time.monotonic())
+            self._flush_paint_and_swp()
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:
@@ -1055,8 +1143,7 @@ class BarWidget(QWidget):
             self._hovered_ai_idx = -1
             self.setCursor(Qt.CursorShape.ArrowCursor)
             self.setToolTip("")
-            self.update()
-            self._swp_frame(time.monotonic())
+            self._flush_paint_and_swp()
         super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:

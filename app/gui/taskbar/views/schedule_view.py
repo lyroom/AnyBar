@@ -20,8 +20,85 @@ if TYPE_CHECKING:
     from app.gui.taskbar.widget import BarWidget
 
 
+_MAX_STRIP_PIXMAP_W = 8192
+_MAX_HIRES_STRIP_W = 4096
+
+
+def _ensure_row2_strip(bar: BarWidget, h: int, pen_color: QColor) -> tuple[QPixmap | None, int]:
+    """预渲染跑马灯单条文字离屏缓存（2x 超采样抗细笔画微颤），避免每 16ms 帧重复光栅化中文字形。"""
+    text = bar._row2
+    font = bar._font_row2
+    text_w = int(bar._cached_row2_w) if getattr(bar, "_cached_row2_w", 0) > 0 else bar._text_width(text)
+    if text_w <= 0 or text_w > _MAX_STRIP_PIXMAP_W:
+        return None, text_w
+
+    dpr = 2 if text_w <= _MAX_HIRES_STRIP_W else 1
+    key = (
+        text,
+        tuple(font.families()),
+        font.pixelSize(),
+        int(font.weight()),
+        pen_color.rgba(),
+        h,
+        text_w,
+        dpr,
+    )
+    cached_pm = getattr(bar, "_row2_strip_pm", None)
+    if cached_pm is not None and getattr(bar, "_row2_strip_key", None) == key:
+        return cached_pm, text_w
+
+    strip_w = max(1, text_w + 4)
+    strip_pm = QPixmap(strip_w * dpr, h * dpr)
+    strip_pm.setDevicePixelRatio(float(dpr))
+    strip_pm.fill(Qt.GlobalColor.transparent)
+    sp = QPainter(strip_pm)
+    sp.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    sp.setFont(font)
+    sp.setPen(pen_color)
+    fm = QFontMetrics(font)
+    y = int((h + fm.ascent() - fm.descent()) / 2)
+    sp.drawText(0, y, text)
+    sp.end()
+    bar._row2_strip_pm = strip_pm
+    bar._row2_strip_key = key
+    return strip_pm, text_w
+
+
+def _ensure_fade_mask(bar: BarWidget, w: int, h: int, fade: float, left_faded: bool) -> QPixmap | None:
+    """缓存左右边缘羽化遮罩 QPixmap，避免每帧重新构造 QLinearGradient。"""
+    if fade * 2.0 >= w:
+        return None
+    key = (w, h, int(round(fade * 10)), bool(left_faded))
+    cache = getattr(bar, "_row2_fade_cache", None)
+    if cache is None:
+        cache = {}
+        bar._row2_fade_cache = cache
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    if len(cache) >= 8:
+        cache.clear()
+    mask_pm = QPixmap(w, h)
+    mask_pm.fill(Qt.GlobalColor.transparent)
+    mp = QPainter(mask_pm)
+    grad = QLinearGradient(0, 0, w, 0)
+    transparent = QColor(0, 0, 0, 0)
+    opaque = QColor(0, 0, 0, 255)
+    if left_faded:
+        grad.setColorAt(0.0, transparent)
+        grad.setColorAt(min(0.45, fade / w), opaque)
+    else:
+        grad.setColorAt(0.0, opaque)
+    grad.setColorAt(max(0.55, 1.0 - fade / w), opaque)
+    grad.setColorAt(1.0, transparent)
+    mp.fillRect(QRect(0, 0, w, h), grad)
+    mp.end()
+    cache[key] = mask_pm
+    return mask_pm
+
+
 def paint_scrolling_row2(bar: BarWidget, painter: QPainter, content_rect: QRect, color: QColor | None = None) -> None:
-    """绘制带离屏边缘渐隐羽化的循环滚动跑马灯下行文本。"""
+    """绘制带离屏边缘渐隐羽化的亚像素平滑循环跑马灯下行文本。"""
     w = content_rect.width()
     h = content_rect.height()
     if w <= 2 or h <= 2:
@@ -32,30 +109,31 @@ def paint_scrolling_row2(bar: BarWidget, painter: QPainter, content_rect: QRect,
         bar._row2_pm_key = key
     pm = bar._row2_pm
     pm.fill(Qt.GlobalColor.transparent)
+    pen_color = color if color is not None else bar._row2_color
+    strip_pm, text_w = _ensure_row2_strip(bar, h, pen_color)
+    loop = float(text_w) + float(bar._gap)
+    x = -float(bar._offset)
+
     p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-    p.setFont(bar._font_row2)
-    p.setPen(color if color is not None else bar._row2_color)
-    fm = bar._fm()
-    y = int((h + fm.ascent() - fm.descent()) / 2)
-    loop = bar._text_width(bar._row2) + bar._gap
-    x = -bar._offset
-    p.drawText(int(x), y, bar._row2)
-    p.drawText(int(x + loop), y, bar._row2)
-    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-    fade = bar._fade_px
-    if fade * 2 < w:
-        grad = QLinearGradient(0, 0, w, 0)
-        transparent = QColor(0, 0, 0, 0)
-        opaque = QColor(0, 0, 0, 255)
-        if bar._offset > 1.0:
-            grad.setColorAt(0.0, transparent)
-            grad.setColorAt(min(0.45, fade / w), opaque)
-        else:
-            grad.setColorAt(0.0, opaque)
-        grad.setColorAt(max(0.55, 1.0 - fade / w), opaque)
-        grad.setColorAt(1.0, transparent)
-        p.fillRect(QRect(0, 0, w, h), grad)
+    if strip_pm is not None:
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        logical_strip_w = float(strip_pm.width()) / max(1.0, float(strip_pm.devicePixelRatio()))
+        if x + logical_strip_w > 0.0:
+            p.drawPixmap(QPointF(x, 0.0), strip_pm)
+        if x + loop < float(w):
+            p.drawPixmap(QPointF(x + loop, 0.0), strip_pm)
+    else:
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        p.setFont(bar._font_row2)
+        p.setPen(pen_color)
+        fm = bar._fm()
+        y = int((h + fm.ascent() - fm.descent()) / 2)
+        p.drawText(int(round(x)), y, bar._row2)
+        p.drawText(int(round(x + loop)), y, bar._row2)
+    mask_pm = _ensure_fade_mask(bar, w, h, bar._fade_px, left_faded=(bar._offset > 1.0))
+    if mask_pm is not None:
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        p.drawPixmap(0, 0, mask_pm)
     p.end()
     painter.drawPixmap(content_rect.x(), content_rect.y(), pm)
 
@@ -145,19 +223,29 @@ class ScheduleViewStrategy(BarViewStrategy):
         ring_r = max(4.0, ring_outer_r - stroke_w / 2.0)
         ring_rect = QRectF(cx - ring_r, cy - ring_r, 2.0 * ring_r, 2.0 * ring_r)
 
-        in_focus = bool(bar._focus_until and time.monotonic() < bar._focus_until)
-        now_dt = datetime.datetime.now()
-        cur_item = config_mod.current_schedule(bar._cfg, now_dt)
+        now_mono = time.monotonic()
+        in_focus = bool(bar._focus_until and now_mono < bar._focus_until)
+        if not in_focus:
+            if now_mono - getattr(bar, "_sched_snap_ts", 0.0) >= 1.0:
+                now_dt = datetime.datetime.now()
+                bar._sched_snap_item = config_mod.current_schedule(bar._cfg, now_dt)
+                bar._sched_snap_ratio = (
+                    config_mod.schedule_progress(bar._cfg, now_dt) if bar._sched_snap_item is not None else 1.0
+                )
+                bar._sched_snap_ts = now_mono
+            cur_item = getattr(bar, "_sched_snap_item", None)
+        else:
+            cur_item = None
 
         if in_focus:
-            remain = max(0.0, bar._focus_until - time.monotonic())
+            remain = max(0.0, bar._focus_until - now_mono)
             total = max(1.0, float(bar._focus_total))
             raw_ratio = max(0.04, min(1.0, remain / total))
             base_c = QColor(t.danger_solid)
             ring_mode = "focus"
             badge_txt = f"{max(1, int(math.ceil(remain / 60.0)))}m"
         elif cur_item is not None:
-            raw_ratio = config_mod.schedule_progress(bar._cfg, now_dt)
+            raw_ratio = float(getattr(bar, "_sched_snap_ratio", 0.0))
             base_c = QColor(style.get("scheduleBarColor", t.warn_solid))
             if not base_c.isValid():
                 base_c = QColor(t.warn_solid)
@@ -300,7 +388,7 @@ class ScheduleViewStrategy(BarViewStrategy):
         painter.setClipRect(row2_rect)
         painter.setFont(bar._font_row2)
         painter.setPen(sub_color)
-        text_w = bar._text_width(bar._row2)
+        text_w = bar._cached_row2_w if bar._cached_row2_w > 0 else bar._text_width(bar._row2)
         if text_w <= row2_rect.width():
             painter.drawText(
                 QRectF(row2_rect),

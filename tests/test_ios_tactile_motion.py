@@ -404,3 +404,105 @@ class TestFocusAndNoFlickerFixes:
 
         panel.close_now()
         panel.deleteLater()
+
+    def test_marquee_font_sync_strip_cache_and_precise_timer(self, qapp):
+        """跑马灯：精确 60 FPS 定时器、高度换字后同步缓存宽度防跳帧、文字条缓存命中复用。"""
+        import time
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QImage, QPainter
+        from app.gui.taskbar.widget import IDLE_TICK_MS, MAX_TICK_DT, TICK_MS
+        from app.gui.taskbar.views.schedule_view import paint_scrolling_row2
+
+        cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+        cfg["style"]["barView"] = "schedule"
+        cfg["todos"] = [
+            {"time": "14:00", "title": "示例待办 · 写日报并同步项目进度与发布清单", "done": False},
+            {"time": "20:00", "title": "示例待办 · 阅读架构设计文档", "done": False},
+        ]
+        bar = BarWidget(cfg)
+        try:
+            assert bar._tick_timer.timerType() == Qt.TimerType.PreciseTimer
+            assert bar._tick_timer.interval() == TICK_MS
+
+            # 模拟窗口高度变化触发 _sync_schedule_fonts：_cached_row2_w 必须立刻与实际字宽一致
+            bar._sync_schedule_fonts(78.0)
+            assert bar._cached_row2_w == bar._text_width(bar._row2)
+            bar._sync_schedule_fonts(44.0)
+            assert bar._cached_row2_w == bar._text_width(bar._row2)
+
+            # 连续两帧滚动应复用同一份预渲染文字条 QPixmap
+            img = QImage(220, 24, QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(0)
+            p = QPainter(img)
+            try:
+                bar._offset = 5.25
+                paint_scrolling_row2(bar, p, QRect(0, 0, 220, 24))
+                pm_first = bar._row2_strip_pm
+                assert pm_first is not None
+
+                bar._offset = 6.75
+                paint_scrolling_row2(bar, p, QRect(0, 0, 220, 24))
+                assert bar._row2_strip_pm is pm_first
+            finally:
+                p.end()
+            assert any(img.pixel(x, y) >> 24 for x in range(0, 220, 6) for y in range(0, 24, 3))
+
+            # dt 尖峰保护：模拟 OS 卡顿 0.5 秒后单帧推进不超过 speed * MAX_TICK_DT
+            bar._swp_frame = lambda now: None
+            bar.repaint = lambda: None
+            bar.resize(260, 44)
+            bar._offset = 10.0
+            bar._rest_until = 0.0
+            bar._last_ts = time.monotonic() - 0.5
+            bar._tick()
+            assert bar._offset <= 10.0 + bar._speed * MAX_TICK_DT + 1e-6
+
+            # 暂停后应自动降频至 IDLE_TICK_MS 省电，恢复后切回 TICK_MS
+            bar._hover_progress = 0.0
+            bar._view_anim_progress = 1.0
+            bar._hover_sheen = 2.0
+            bar._ring_targets.clear()
+            bar.toggle_pause()
+            bar._last_ts = time.monotonic() - 0.016
+            bar._tick()
+            assert bar._tick_timer.interval() == IDLE_TICK_MS
+            bar.toggle_pause()
+            assert bar._tick_timer.interval() == TICK_MS
+        finally:
+            bar.stop_timers()
+            bar.deleteLater()
+
+    def test_ai_icon_cache_avoids_repeated_disk_stat(self, qapp, tmp_path, monkeypatch):
+        """热路径连续绘制 AI 图标应命中路径内存缓存，避免 60 FPS 下反复磁盘 stat。"""
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QImage, QPainter
+        from app.core import ai_icons
+        from app.styles import ai_icon_cache
+
+        icon_file = tmp_path / "demo.png"
+        src = QImage(32, 32, QImage.Format.Format_ARGB32)
+        src.fill(QColor("#3B82F6"))
+        assert src.save(str(icon_file), "PNG")
+
+        resolve_calls = [0]
+        orig_resolve = ai_icons.resolve_icon_file
+
+        def spy_resolve(link):
+            resolve_calls[0] += 1
+            return orig_resolve(link)
+
+        monkeypatch.setattr(ai_icons, "resolve_icon_file", spy_resolve)
+        ai_icon_cache.clear_cache()
+
+        link = {"url": "https://example.com/", "iconPath": str(icon_file), "icon": "external"}
+        img = QImage(64, 64, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        p = QPainter(img)
+        try:
+            for _ in range(30):
+                assert ai_icon_cache.paint_ai_link_icon(p, QRectF(8, 8, 32, 32), link, dark=False) is True
+        finally:
+            p.end()
+
+        assert resolve_calls[0] == 1
+        ai_icon_cache.clear_cache()

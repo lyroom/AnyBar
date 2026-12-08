@@ -6,10 +6,53 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
 
+namespace {
+
+IUIAutomationCondition* create_classname_cond(IUIAutomation* pAutomation, const wchar_t* clsName) {
+    VARIANT var;
+    VariantInit(&var);
+    var.vt = VT_BSTR;
+    var.bstrVal = SysAllocString(clsName);
+    if (!var.bstrVal) {
+        return NULL;
+    }
+    IUIAutomationCondition* pCond = NULL;
+    HRESULT hr = pAutomation->CreatePropertyCondition(UIA_ClassNamePropertyId, var, &pCond);
+    VariantClear(&var);
+    return (SUCCEEDED(hr) && pCond) ? pCond : NULL;
+}
+
+IUIAutomationCondition* create_taskbar_filter_cond(IUIAutomation* pAutomation) {
+    IUIAutomationCondition* pCondBtn = create_classname_cond(pAutomation, L"Taskbar.TaskListButtonAutomationPeer");
+    IUIAutomationCondition* pCondTray = create_classname_cond(pAutomation, L"TrayNotifyWnd");
+    IUIAutomationCondition* pCondRebar = create_classname_cond(pAutomation, L"ReBarWindow32");
+    IUIAutomationCondition* pOr12 = NULL;
+    IUIAutomationCondition* pFinal = NULL;
+
+    if (pCondBtn && pCondTray && pCondRebar) {
+        if (SUCCEEDED(pAutomation->CreateOrCondition(pCondBtn, pCondTray, &pOr12)) && pOr12) {
+            pAutomation->CreateOrCondition(pOr12, pCondRebar, &pFinal);
+        }
+    }
+
+    if (pOr12) pOr12->Release();
+    if (pCondBtn) pCondBtn->Release();
+    if (pCondTray) pCondTray->Release();
+    if (pCondRebar) pCondRebar->Release();
+    return pFinal;
+}
+
+} // namespace
+
 extern "C" {
 
 /**
  * 查询任务栏内运行图标的最右侧边缘坐标（毫秒级原生 UIA 实现，0 额外子进程）
+ *
+ * 使用 OrCondition 仅过滤 3 类目标控件，并结合 IUIAutomationCacheRequest +
+ * FindAllBuildCache 一次性跨进程批量缓存 ClassName 与 BoundingRectangle，
+ * 避免全树 TrueCondition 遍历及逐元素跨进程 COM RPC 对 explorer.exe 施加压力。
+ *
  * @param tray_left_phys Python 传入的物理托盘左边缘坐标
  * @param rebar_right_phys Python 传入的物理 ReBar 右边缘坐标
  * @return 换算后的图标最右侧物理坐标，若失败返回 0
@@ -43,17 +86,11 @@ __declspec(dllexport) int find_icon_right_edge_native(int tray_left_phys, int re
     if (!pTrayElem) {
         IUIAutomationElement* pRoot = NULL;
         if (SUCCEEDED(pAutomation->GetRootElement(&pRoot)) && pRoot) {
-            VARIANT varName;
-            VariantInit(&varName);
-            varName.vt = VT_BSTR;
-            varName.bstrVal = SysAllocString(L"Shell_TrayWnd");
-
-            IUIAutomationCondition* pCond = NULL;
-            if (SUCCEEDED(pAutomation->CreatePropertyCondition(UIA_ClassNamePropertyId, varName, &pCond)) && pCond) {
+            IUIAutomationCondition* pCond = create_classname_cond(pAutomation, L"Shell_TrayWnd");
+            if (pCond) {
                 pRoot->FindFirst(TreeScope_Children, pCond, &pTrayElem);
                 pCond->Release();
             }
-            VariantClear(&varName);
             pRoot->Release();
         }
     }
@@ -67,18 +104,41 @@ __declspec(dllexport) int find_icon_right_edge_native(int tray_left_phys, int re
     RECT tbr = {0};
     pTrayElem->get_CurrentBoundingRectangle(&tbr);
 
-    IUIAutomationCondition* pTrueCond = NULL;
-    hr = pAutomation->CreateTrueCondition(&pTrueCond);
-    if (FAILED(hr) || !pTrueCond) {
-        pTrayElem->Release();
-        pAutomation->Release();
-        if (need_uninit) CoUninitialize();
-        return 0;
+    // 3. 构造三目标类名 OrCondition（失败时优雅降级为 TrueCondition）
+    IUIAutomationCondition* pSearchCond = create_taskbar_filter_cond(pAutomation);
+    if (!pSearchCond) {
+        hr = pAutomation->CreateTrueCondition(&pSearchCond);
+        if (FAILED(hr) || !pSearchCond) {
+            pTrayElem->Release();
+            pAutomation->Release();
+            if (need_uninit) CoUninitialize();
+            return 0;
+        }
+    }
+
+    // 4. 批量预取 ClassName + BoundingRectangle，单次跨进程 RPC 完成读取
+    IUIAutomationCacheRequest* pCacheReq = NULL;
+    bool use_cache = false;
+    if (SUCCEEDED(pAutomation->CreateCacheRequest(&pCacheReq)) && pCacheReq) {
+        if (SUCCEEDED(pCacheReq->AddProperty(UIA_ClassNamePropertyId))
+            && SUCCEEDED(pCacheReq->AddProperty(UIA_BoundingRectanglePropertyId))
+            && SUCCEEDED(pCacheReq->put_TreeScope(TreeScope_Element))) {
+            use_cache = true;
+        } else {
+            pCacheReq->Release();
+            pCacheReq = NULL;
+        }
     }
 
     IUIAutomationElementArray* pElemArray = NULL;
-    hr = pTrayElem->FindAll(TreeScope_Descendants, pTrueCond, &pElemArray);
-    pTrueCond->Release();
+    if (use_cache && pCacheReq) {
+        hr = pTrayElem->FindAllBuildCache(TreeScope_Descendants, pSearchCond, pCacheReq, &pElemArray);
+        pCacheReq->Release();
+        pCacheReq = NULL;
+    } else {
+        hr = pTrayElem->FindAll(TreeScope_Descendants, pSearchCond, &pElemArray);
+    }
+    pSearchCond->Release();
 
     double ir = 0.0;
     double tl = 0.0;
@@ -91,9 +151,14 @@ __declspec(dllexport) int find_icon_right_edge_native(int tray_left_phys, int re
             IUIAutomationElement* pElem = NULL;
             if (SUCCEEDED(pElemArray->GetElement(i, &pElem)) && pElem) {
                 BSTR bstrClass = NULL;
-                pElem->get_CurrentClassName(&bstrClass);
                 RECT r = {0};
-                pElem->get_CurrentBoundingRectangle(&r);
+                if (use_cache) {
+                    pElem->get_CachedClassName(&bstrClass);
+                    pElem->get_CachedBoundingRectangle(&r);
+                } else {
+                    pElem->get_CurrentClassName(&bstrClass);
+                    pElem->get_CurrentBoundingRectangle(&r);
+                }
 
                 if (bstrClass) {
                     if (wcscmp(bstrClass, L"Taskbar.TaskListButtonAutomationPeer") == 0) {

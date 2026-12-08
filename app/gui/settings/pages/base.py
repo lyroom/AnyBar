@@ -39,3 +39,6 @@ class BaseSettingsPage(ABC):
 
     def on_scale_changed(self, dark: bool, scale: float) -> None:
         """窗口跨屏 DPI 变化时通知含自定义排序容器的页面同步度量。"""
+
+    def cleanup(self) -> None:
+        """弹窗关闭或销毁前释放外部单例信号连接等资源，防止对象泄漏。"""
