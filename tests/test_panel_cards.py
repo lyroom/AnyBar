@@ -586,6 +586,65 @@ class TestAiLinksCard:
         assert [x["id"] for x in dlg._cfg["aiLinks"]] == [x["id"] for x in config.DEFAULT_AI_LINKS]
         dlg.deleteLater()
 
+    def test_settings_dialog_ai_links_enable_disable_all(self, qapp):
+        cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+        dlg = SettingsDialog(None, cfg, initial_tab=3)
+        ap = dlg._appearance_page
+        assert ap.ai_enable_all_btn is not None
+        assert ap.ai_disable_all_btn is not None
+
+        # 默认全部启用：全部开启按钮置灰，全部关闭按钮可用
+        assert not ap.ai_enable_all_btn.isEnabled()
+        assert ap.ai_disable_all_btn.isEnabled()
+
+        # 记录单次批量操作只触发一次防抖预览，避免 N 次重绘
+        preview_calls = 0
+        orig_schedule = ap._ctx.schedule_preview
+
+        def _count_preview():
+            nonlocal preview_calls
+            preview_calls += 1
+            orig_schedule()
+
+        ap._ctx.schedule_preview = _count_preview
+
+        # 点击「全部关闭」
+        ap.ai_disable_all_btn.click()
+        assert preview_calls == 1
+        assert all(not r["enabled"].isChecked() for r in ap.ai_link_rows)
+        assert all(r["enabled"]._pos_tween.value == 0.0 for r in ap.ai_link_rows)
+        assert ap.ai_enable_all_btn.isEnabled()
+        assert not ap.ai_disable_all_btn.isEnabled()
+
+        dlg._collect_config()
+        assert all(not item["enabled"] for item in dlg._cfg["aiLinks"])
+
+        # 仅开启一项进入部分开启态：两个按钮同时可用
+        ap.ai_link_rows[0]["enabled"].setChecked(True)
+        assert ap.ai_enable_all_btn.isEnabled()
+        assert ap.ai_disable_all_btn.isEnabled()
+
+        # 点击「全部开启」
+        preview_calls = 0
+        ap.ai_enable_all_btn.click()
+        assert preview_calls == 1
+        assert all(r["enabled"].isChecked() for r in ap.ai_link_rows)
+        assert all(r["enabled"]._pos_tween.value == 1.0 for r in ap.ai_link_rows)
+        assert not ap.ai_enable_all_btn.isEnabled()
+        assert ap.ai_disable_all_btn.isEnabled()
+
+        dlg._collect_config()
+        assert all(item["enabled"] for item in dlg._cfg["aiLinks"])
+
+        # 空列表时两个批量按钮均禁用，新增一行后全部关闭按钮恢复可用
+        ap._clear_ai_link_rows()
+        assert not ap.ai_enable_all_btn.isEnabled()
+        assert not ap.ai_disable_all_btn.isEnabled()
+        ap.add_ai_link_row({"id": "custom_1", "name": "Test", "url": "https://example.com", "enabled": True})
+        assert not ap.ai_enable_all_btn.isEnabled()
+        assert ap.ai_disable_all_btn.isEnabled()
+        dlg.deleteLater()
+
     def test_bar_inline_ai_dock_paint_and_click(self, qapp, monkeypatch):
         from PySide6.QtCore import QPointF, Qt
         from PySide6.QtGui import QMouseEvent, QPixmap, QPainter

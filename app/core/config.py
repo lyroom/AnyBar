@@ -289,6 +289,38 @@ def resolve_next_rotate_view(
     return active_queue[0]
 
 
+def normalize_dev_repos(raw_repos, legacy_repo_path: str = "") -> list[dict]:
+    """规范化 DevOps/Git 多仓库配置列表，兼容旧版单路径 repoPath 自动迁移并去重。"""
+    import os
+
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def _add(path_val: str, enabled: bool = True) -> None:
+        p = str(path_val or "").strip()
+        if not p:
+            return
+        key = os.path.normcase(os.path.normpath(p))
+        if key in seen:
+            return
+        seen.add(key)
+        out.append({"path": p, "enabled": bool(enabled)})
+
+    if isinstance(raw_repos, list):
+        for item in raw_repos:
+            if isinstance(item, str):
+                _add(item, True)
+            elif isinstance(item, dict):
+                _add(str(item.get("path", "") or ""), bool(item.get("enabled", True)))
+        if not out and legacy_repo_path and len(raw_repos) == 0:
+            _add(legacy_repo_path, True)
+        return out
+
+    if legacy_repo_path:
+        _add(legacy_repo_path, True)
+    return out
+
+
 DEFAULT_CONFIG = {
     "schedule": [
         {"start": "08:00", "end": "12:00", "text": "上午 · 专注工作学习，少看手机", "note": "此时间段远离手机"},
@@ -359,7 +391,13 @@ DEFAULT_CONFIG = {
             "ignoreKeywords": "",
         },
         "weather": {"enabled": True, "intervalSec": 900, "city": ""},
-        "dev": {"enabled": True, "intervalSec": 5, "repoPath": ""},
+        "dev": {
+            "enabled": True,
+            "intervalSec": 5,
+            "repoPath": "",
+            "repos": [],
+            "refreshOnHoverOnly": True,
+        },
     },
     "panelCards": copy.deepcopy(DEFAULT_PANEL_CARDS),
     "aiLinks": copy.deepcopy(DEFAULT_AI_LINKS),
@@ -485,6 +523,18 @@ def load_config() -> dict:
                             else:
                                 needs_migration = True
                                 cfg["sources"][s_id][sec_key] = v_strip
+
+    dev_src = cfg["sources"].setdefault("dev", copy.deepcopy(DEFAULT_CONFIG["sources"]["dev"]))
+    raw_dev_in = (data.get("sources") or {}).get("dev") if isinstance(data.get("sources"), dict) else None
+    has_explicit_repos = isinstance(raw_dev_in, dict) and isinstance(raw_dev_in.get("repos"), list)
+    legacy_repo = str(dev_src.get("repoPath", "") or "").strip()
+    dev_src["refreshOnHoverOnly"] = bool(dev_src.get("refreshOnHoverOnly", True))
+    dev_src["repos"] = normalize_dev_repos(
+        dev_src.get("repos") if has_explicit_repos else None,
+        legacy_repo_path=legacy_repo,
+    )
+    first_enabled = next((r["path"] for r in dev_src["repos"] if r.get("enabled", True)), "")
+    dev_src["repoPath"] = first_enabled or (dev_src["repos"][0]["path"] if dev_src["repos"] else "")
 
     if isinstance(data.get("panelCards"), list):
         loaded_cards = []

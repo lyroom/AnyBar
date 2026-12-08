@@ -69,6 +69,7 @@ class HoverPanel(QWidget):
     todo_added = Signal(str)
     todos_cleared = Signal()
     panel_hidden = Signal()
+    dev_refresh_requested = Signal(bool)
 
     def __init__(self, card_registry: PanelCardRegistry | None = None):
         super().__init__(None)

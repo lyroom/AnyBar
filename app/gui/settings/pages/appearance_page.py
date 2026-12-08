@@ -7,7 +7,16 @@ import weakref
 from typing import Any, Callable
 
 from PySide6.QtCore import QObject, QSize, Qt, Slot
-from PySide6.QtWidgets import QFileDialog, QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from app.core import ai_icons
 from app.core import config as config_mod
@@ -60,6 +69,9 @@ class AppearancePage(BaseSettingsPage):
         self._panel_card_entries: list[dict[str, Any]] = []
         self.ai_link_rows: list[dict[str, Any]] = []
         self._ai_links_box: QVBoxLayout | None = None
+        self.ai_enable_all_btn: QPushButton | None = None
+        self.ai_disable_all_btn: QPushButton | None = None
+        self._bulk_updating_ai_links = False
         self._ai_icon_bridge: _AiIconSignalBridge | None = None
 
     def build(self, ctx: SettingsFormContext) -> QWidget:
@@ -135,16 +147,35 @@ class AppearancePage(BaseSettingsPage):
         lay.addWidget(self.panel_cards_container)
 
         # 3. AI 快捷入口自定义管理
+        self.ai_enable_all_btn = ctx.make_action_btn("全部开启")
+        self.ai_enable_all_btn.setFixedHeight(ctx.px(30))
+        self.ai_enable_all_btn.setToolTip("一键开启列表中的全部 AI 快捷入口")
+        self.ai_enable_all_btn.clicked.connect(lambda _c=False: self.set_all_ai_links_enabled(True))
+
+        self.ai_disable_all_btn = ctx.make_action_btn("全部关闭")
+        self.ai_disable_all_btn.setFixedHeight(ctx.px(30))
+        self.ai_disable_all_btn.setToolTip("一键关闭列表中的全部 AI 快捷入口")
+        self.ai_disable_all_btn.clicked.connect(lambda _c=False: self.set_all_ai_links_enabled(False))
+
         reset_ai_btn = ctx.make_action_btn("恢复默认 AI", "reset")
         reset_ai_btn.setFixedHeight(ctx.px(30))
         reset_ai_btn.clicked.connect(self.reset_ai_links_to_default)
+
+        ai_hdr_actions = QWidget()
+        qss_engine.set_transparent(ai_hdr_actions)
+        ai_hdr_lay = QHBoxLayout(ai_hdr_actions)
+        ai_hdr_lay.setContentsMargins(0, 0, 0, 0)
+        ai_hdr_lay.setSpacing(ctx.px(6))
+        ai_hdr_lay.addWidget(self.ai_enable_all_btn)
+        ai_hdr_lay.addWidget(self.ai_disable_all_btn)
+        ai_hdr_lay.addWidget(reset_ai_btn)
 
         g_ai_hdr = ui_parts.SettingGroupCard(
             ctx.dark,
             ctx.scale,
             title="AI 快捷入口管理",
             icon_name="ai_hub",
-            header_right=reset_ai_btn,
+            header_right=ai_hdr_actions,
         )
         ai_tip = ctx.make_tip(
             "同时用于任务栏常驻 AI 图标栏与悬浮窗卡片；点击左侧图标按钮可自定义本地图片，点刷新可自动抓取官网图标。"
@@ -401,6 +432,7 @@ class AppearancePage(BaseSettingsPage):
             if self._ai_links_box is not None:
                 self._ai_links_box.removeWidget(e["card"])
             e["card"].deleteLater()
+            self._sync_ai_bulk_buttons()
             ctx.schedule_preview()
 
         trash = ctx.make_del_btn(_remove_this)
@@ -416,23 +448,69 @@ class AppearancePage(BaseSettingsPage):
                     ai_icons.get_ai_icon_service().ensure_links([{"url": url, "iconPath": ""}])
             self._refresh_ai_row_icon(e)
 
+        def _on_ai_row_toggled(_checked: bool) -> None:
+            if self._bulk_updating_ai_links:
+                return
+            self._sync_ai_bulk_buttons()
+            ctx.schedule_preview()
+
         url_edit.editingFinished.connect(_on_url_done)
-        sw.toggled.connect(lambda _checked: ctx.schedule_preview())
+        sw.toggled.connect(_on_ai_row_toggled)
         name_edit.textChanged.connect(ctx.schedule_preview)
         url_edit.textChanged.connect(ctx.schedule_preview)
 
         self.ai_link_rows.append(entry)
         self._ai_links_box.addWidget(card)
+        self._sync_ai_bulk_buttons()
         return entry
+
+    def _sync_ai_bulk_buttons(self) -> None:
+        total = len(self.ai_link_rows)
+        enabled_cnt = sum(1 for e in self.ai_link_rows if e["enabled"].isChecked())
+        if self.ai_enable_all_btn is not None:
+            try:
+                self.ai_enable_all_btn.setEnabled(total > 0 and enabled_cnt < total)
+            except RuntimeError:
+                pass
+        if self.ai_disable_all_btn is not None:
+            try:
+                self.ai_disable_all_btn.setEnabled(total > 0 and enabled_cnt > 0)
+            except RuntimeError:
+                pass
+
+    def set_all_ai_links_enabled(self, enabled: bool) -> None:
+        target = bool(enabled)
+        if not self.ai_link_rows:
+            self._sync_ai_bulk_buttons()
+            return
+        changed = False
+        self._bulk_updating_ai_links = True
+        try:
+            for entry in self.ai_link_rows:
+                sw = entry["enabled"]
+                if sw.isChecked() != target:
+                    sw.setChecked(target)
+                    changed = True
+        finally:
+            self._bulk_updating_ai_links = False
+        self._sync_ai_bulk_buttons()
+        if changed and self._ctx is not None:
+            self._ctx.schedule_preview()
+            self._ctx.show_toast(
+                "已全部开启 AI 快捷入口" if target else "已全部关闭 AI 快捷入口",
+                "info",
+            )
 
     def _clear_ai_link_rows(self) -> None:
         if self._ai_links_box is None:
             self.ai_link_rows = []
+            self._sync_ai_bulk_buttons()
             return
         for entry in list(self.ai_link_rows):
             self._ai_links_box.removeWidget(entry["card"])
             entry["card"].deleteLater()
         self.ai_link_rows = []
+        self._sync_ai_bulk_buttons()
 
     def reset_ai_links_to_default(self) -> None:
         self._clear_ai_link_rows()

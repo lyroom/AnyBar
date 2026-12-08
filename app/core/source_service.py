@@ -23,16 +23,35 @@ def compute_due_sources(
     schedules: dict[str, dict[str, Any]],
     now: float,
 ) -> list[str]:
-    """纯函数：根据当前时间计算已到期需要拉取的数据源 ID 列表。"""
+    """纯函数：根据当前时间计算已到期需要拉取的数据源 ID 列表（跳过按需源 on_demand=True）。"""
     due = []
     for s_id, s_info in schedules.items():
         if not s_info.get("enabled", True):
+            continue
+        if s_info.get("on_demand", False):
             continue
         interval = max(1.0, float(s_info.get("interval_sec", 60.0)))
         last_run = float(s_info.get("last_run_ts", 0.0))
         if now - last_run >= interval:
             due.append(s_id)
     return due
+
+
+def _is_dev_on_demand(cfg: dict[str, Any]) -> bool:
+    """判断 dev 源是否处于「仅悬浮窗打开时按需检测」模式。
+
+    当胶囊模式已将 dev 槽位放到常驻条上直接展示时，自动保留低频后台轮询；
+    否则若 refreshOnHoverOnly=True（默认），平时完全不后台拉起 git 子进程。
+    """
+    dev_cfg = (cfg.get("sources") or {}).get("dev") or {}
+    if not bool(dev_cfg.get("refreshOnHoverOnly", True)):
+        return False
+    style = cfg.get("style") or {}
+    if style.get("displayMode") == "capsule":
+        slots = (style.get("capsuleLeft"), style.get("capsuleRight"))
+        if "dev" in slots:
+            return False
+    return True
 
 
 class SourceService(QObject):
@@ -119,15 +138,19 @@ class SourceService(QObject):
                         pass
 
             cur_sched = self._schedules.setdefault(s_id, {"last_run_ts": 0.0})
-            # 源专属参数（如天气城市）变化时立即重拉，而不是等下个轮询周期
+            # 源专属参数（如天气城市、Git 仓库列表）变化时重置上次时间戳，确保及时刷新
             fp = repr(sorted((k, v) for k, v in s_conf.items()
                              if k not in ("enabled", "intervalSec")))
             if "fp" in cur_sched and cur_sched["fp"] != fp:
                 cur_sched["last_run_ts"] = 0.0
+                if s_id == "dev":
+                    with self._lock:
+                        self._states.pop("dev", None)
             cur_sched["fp"] = fp
             cur_sched["enabled"] = enabled
             cur_sched["interval_sec"] = interval
             cur_sched["kind"] = reg.info.kind
+            cur_sched["on_demand"] = _is_dev_on_demand(cfg) if s_id == "dev" else False
 
         # 立即检查并拉取已到期源（保证启动或配置启用时即刻刷新）
         self._on_tick()
@@ -154,6 +177,33 @@ class SourceService(QObject):
             states = list(self._states.values())
         for state in states:
             self._safe_emit(state)
+
+    def refresh_if_stale(
+        self,
+        source_id: str,
+        min_age_sec: float | None = None,
+        force: bool = False,
+    ) -> bool:
+        """按冷却时间按需触发指定源刷新（典型用于悬浮窗弹出时即时拉取 Git 状态）。
+
+        返回 True 表示本次已发起刷新，False 表示未启用、冷却未满或正在执行中。
+        """
+        if self._disposed:
+            return False
+        sched = self._schedules.get(source_id)
+        if not sched or not sched.get("enabled", True):
+            return False
+        with self._lock:
+            if source_id in self._busy_sources:
+                return False
+        if not force:
+            ttl = float(sched.get("interval_sec", 5.0)) if min_age_sec is None else float(min_age_sec)
+            ttl = max(1.0, ttl)
+            last_run = float(sched.get("last_run_ts", 0.0))
+            if last_run > 0.0 and (time.time() - last_run) < ttl:
+                return False
+        self.refresh(source_id)
+        return True
 
     def refresh(self, source_id: str | None = None) -> None:
         """触发指定源（或所有源）的数据拉取。"""

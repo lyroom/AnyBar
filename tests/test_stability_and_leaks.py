@@ -579,3 +579,49 @@ class TestMemoryAndCacheLeakGuards:
             lbl.close()
             lbl.deleteLater()
             _flush_qt_gc(qapp, lbl)
+
+    def test_hover_panel_popup_never_flashes_stray_toplevel_widgets(self, qapp, monkeypatch):
+        """回归守卫：卡片构建期间不得在 addWidget 挂载父节点前调用 setVisible(True)/show()，避免桌面闪现小弹窗。"""
+        from PySide6.QtCore import QObject, QRect
+        from PySide6.QtWidgets import QWidget
+
+        svc = ai_icons.get_ai_icon_service()
+        monkeypatch.setattr(svc, "ensure_links", lambda *_a, **_kw: None)
+
+        stray_popups: list[tuple[str, str]] = []
+
+        class _ShowWatcher(QObject):
+            def eventFilter(self, obj, ev):
+                if ev.type() == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow():
+                    if not isinstance(obj, HoverPanel):
+                        stray_popups.append((type(obj).__name__, obj.objectName()))
+                return False
+
+        watcher = _ShowWatcher()
+        qapp.installEventFilter(watcher)
+        panel = HoverPanel()
+        try:
+            cfg = copy.deepcopy(config_mod.DEFAULT_CONFIG)
+            panel._source_tiles["system"] = [
+                {"id": "system:cpu", "name": "CPU", "ratio": 0.2, "center_text": "20%", "sub_text": "8核",
+                 "net_up_str": "1 KB/s", "net_down_str": "2 KB/s"},
+            ]
+            panel._source_tiles["battery"] = [
+                {"device_key": "m1", "name": "Mouse", "percent": 15, "ratio": 0.15,
+                 "charging": False, "low_battery": True, "via": "Bluetooth", "icon_name": "mouse"}
+            ]
+            panel._source_tiles["dev"] = [
+                {"id": "git:branch", "branch": "main", "dirty_count": 2, "repo_path": "E:/RepoA"},
+                {"id": "git:branch:1", "branch": "dev", "dirty_count": 0, "repo_path": "E:/RepoB"},
+            ]
+            panel.popup(cfg, QRect(2200, 1919, 400, 78))
+            qapp.processEvents()
+            panel._data_version += 1
+            panel.popup(cfg, QRect(2200, 1919, 400, 78))
+            qapp.processEvents()
+            assert stray_popups == [], f"悬浮窗渲染期间出现未挂载父节点的临时顶层弹窗: {stray_popups}"
+        finally:
+            qapp.removeEventFilter(watcher)
+            panel.close_now()
+            panel.deleteLater()
+            _flush_qt_gc(qapp, panel)

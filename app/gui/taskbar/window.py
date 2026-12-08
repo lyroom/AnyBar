@@ -147,6 +147,7 @@ class TaskbarWindow(QWidget):
         self._panel.todo_added.connect(self._recv_panel_add_todo)
         self._panel.todos_cleared.connect(self._recv_panel_clear_done)
         self._panel.panel_hidden.connect(self._on_panel_hidden)
+        self._panel.dev_refresh_requested.connect(self._on_panel_dev_refresh)
         try:
             QGuiApplication.styleHints().colorSchemeChanged.connect(self._on_scheme_changed)
         except (AttributeError, RuntimeError):
@@ -747,9 +748,17 @@ class TaskbarWindow(QWidget):
         self.reposition()
         _rp_log("recover", hwnd=self._hwnd)
 
+    def _on_panel_dev_refresh(self, force: bool = False):
+        svc = getattr(self, "_source_service", None)
+        if svc is not None:
+            svc.refresh_if_stale("dev", force=bool(force))
+
     def _show_panel(self):
+        was_visible = self._panel.isVisible()
         self._bar.set_panel_visible(True)
         self._panel.popup(self._cfg, self._anchor_rect())
+        if not was_visible and self._panel._registry.is_source_card_shown("dev", self._cfg):
+            self._on_panel_dev_refresh(force=False)
 
     def _on_ai_link_opened(self, _url: str):
         self._panel.close_now()
@@ -935,9 +944,16 @@ class TaskbarWindow(QWidget):
         self._bar.refresh_content()
 
     def apply_config(self, cfg: dict):
+        prev_dev_cfg = (self._cfg.get("sources") or {}).get("dev")
+        prev_dev_fp = repr(sorted(prev_dev_cfg.items())) if isinstance(prev_dev_cfg, dict) else ""
         if cfg is not self._cfg:
             self._cfg.clear()
             self._cfg.update(cfg)
+        new_dev_cfg = (self._cfg.get("sources") or {}).get("dev")
+        new_dev_fp = repr(sorted(new_dev_cfg.items())) if isinstance(new_dev_cfg, dict) else ""
+        dev_changed = (new_dev_fp != prev_dev_fp)
+        if dev_changed:
+            self._panel._source_tiles.pop("dev", None)
         theme.apply_theme_mode_from_cfg(self._cfg)
         self._last_dark = theme.is_system_dark()
         self._color_sample_ts = 0.0
@@ -948,6 +964,8 @@ class TaskbarWindow(QWidget):
         self.reposition()
         if self._panel.isVisible():
             self._panel.popup(self._cfg, self._anchor_rect())
+            if dev_changed and self._panel._registry.is_source_card_shown("dev", self._cfg):
+                self._on_panel_dev_refresh(force=True)
 
     def _on_source_state(self, state: dict):
         """数据源更新统一派发：将各源 tiles 派发给条与面板，兼容处理 quota 状态。"""
