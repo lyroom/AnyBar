@@ -109,10 +109,71 @@ def test_source_service_periodic_local_runs_async(qapp, monkeypatch):
         service.refresh("dev")
         import time
         deadline = time.time() + 2.0
-        while time.time() < deadline and len([x for x in async_calls if x[0] == "system"]) < 1:
+        while time.time() < deadline and not ({sid for sid, _ in async_calls} >= {"system", "dev"}):
             time.sleep(0.02)
         assert sync_calls == ["system"]
         assert any(sid == "system" for sid, _ in async_calls)
         assert any(sid == "dev" for sid, _ in async_calls)
+    finally:
+        service.shutdown()
+
+
+def test_compute_due_sources_background_idle_throttle():
+    """未在展示中的高频本地/设备源自动降频（首次拉取不降频），进入展示态立刻按原间隔调度。"""
+    now = 1000.0
+    schedules = {
+        "system": {"enabled": True, "interval_sec": 2, "last_run_ts": 996.0},
+        "battery": {"enabled": True, "interval_sec": 30, "last_run_ts": 950.0},
+        "first_sys": {"enabled": True, "interval_sec": 2, "last_run_ts": 0.0},
+    }
+    # 两者均不在 active_sources：system 仅过 4s(<10s)、battery 仅过 50s(<120s)，均不应触发
+    due_idle = compute_due_sources(schedules, now, active_sources=set())
+    assert "system" not in due_idle
+    assert "battery" not in due_idle
+    assert "first_sys" in due_idle
+
+    # 经过 12s 后 system 到期，battery 仍未满 120s
+    due_later = compute_due_sources(schedules, 1008.0, active_sources=set())
+    assert "system" in due_later
+    assert "battery" not in due_later
+
+    # 当两者进入展示态，按原始 2s/30s 间隔均已到期
+    due_active = compute_due_sources(schedules, now, active_sources={"system", "battery"})
+    assert "system" in due_active
+    assert "battery" in due_active
+
+
+def test_source_service_suspend_resume_and_pool_reuse(qapp, monkeypatch):
+    """全屏挂起停表、恢复重启，且周期异步刷新复用 anybar-src 线程池而非反复创建新线程。"""
+    import threading
+    import time
+    from app.core import config
+    from app.core.source_service import SourceService
+
+    seen_threads: list[str] = []
+
+    def spy_async(self, reg):
+        seen_threads.append(threading.current_thread().name)
+        with self._lock:
+            self._busy_sources.discard(reg.info.id)
+
+    monkeypatch.setattr(SourceService, "_run_source_async", spy_async)
+    cfg = config.load_config()
+    service = SourceService(cfg)
+    try:
+        assert service._scheduler_timer.isActive() is True
+        service.set_suspended(True)
+        assert service._scheduler_timer.isActive() is False
+        service.set_suspended(False)
+        assert service._scheduler_timer.isActive() is True
+
+        for _ in range(5):
+            service.refresh("system")
+            deadline = time.time() + 2.0
+            while time.time() < deadline and "system" in service._busy_sources:
+                time.sleep(0.01)
+
+        assert len(seen_threads) >= 5
+        assert all(name.startswith("anybar-src") for name in seen_threads)
     finally:
         service.shutdown()

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 from typing import Any
@@ -18,12 +19,22 @@ from app.core.logger import get_logger
 
 _logger = get_logger("anybar.sources", "sources.log")
 
+# 非展示态（既未显示在常驻条/胶囊槽位，也未打开悬浮窗）时，高频本地/设备源自动降频下限（秒）
+_BACKGROUND_IDLE_MIN_INTERVALS: dict[str, float] = {
+    "system": 10.0,
+    "battery": 120.0,
+}
+
 
 def compute_due_sources(
     schedules: dict[str, dict[str, Any]],
     now: float,
+    active_sources: set[str] | None = None,
 ) -> list[str]:
-    """纯函数：根据当前时间计算已到期需要拉取的数据源 ID 列表（跳过按需源 on_demand=True）。"""
+    """纯函数：根据当前时间计算已到期需要拉取的数据源 ID 列表（跳过按需源 on_demand=True）。
+
+    当传入 active_sources 时，对未在展示中的高频本地/设备源自动拉长轮询下限（首次拉取不降频）。
+    """
     due = []
     for s_id, s_info in schedules.items():
         if not s_info.get("enabled", True):
@@ -32,6 +43,13 @@ def compute_due_sources(
             continue
         interval = max(1.0, float(s_info.get("interval_sec", 60.0)))
         last_run = float(s_info.get("last_run_ts", 0.0))
+        if (
+            active_sources is not None
+            and last_run > 0.0
+            and s_id in _BACKGROUND_IDLE_MIN_INTERVALS
+            and s_id not in active_sources
+        ):
+            interval = max(interval, _BACKGROUND_IDLE_MIN_INTERVALS[s_id])
         if now - last_run >= interval:
             due.append(s_id)
     return due
@@ -67,6 +85,10 @@ class SourceService(QObject):
         self._busy_sources: set[str] = set()
         self._lock = threading.Lock()
         self._disposed = False
+        self._suspended = False
+        self._active_sources: set[str] | None = None
+        # 持久化有界线程池（懒创建，平时仅 1~2 线程，高峰 4 线程避免慢网络源阻塞本地 system/dev）
+        self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="anybar-src")
 
         # 调度轮询定时器（每秒检查一次到期源）
         self._scheduler_timer = QTimer(self)
@@ -77,11 +99,43 @@ class SourceService(QObject):
         self.configure(cfg)
         self._scheduler_timer.start()
 
+    def set_suspended(self, suspended: bool) -> None:
+        """全屏隐藏等场景下挂起/恢复后台调度定时器，避免游戏/视频全屏时后台空转。"""
+        flag = bool(suspended)
+        if flag == self._suspended:
+            return
+        self._suspended = flag
+        if flag:
+            if hasattr(self, "_scheduler_timer") and self._scheduler_timer.isActive():
+                self._scheduler_timer.stop()
+        elif not self._disposed:
+            if hasattr(self, "_scheduler_timer") and not self._scheduler_timer.isActive():
+                self._scheduler_timer.start()
+            self._on_tick()
+
+    def set_active_hint(self, active_sources: set[str] | None) -> None:
+        """同步当前正在界面中展示的高频源集合；新进入展示态且数据陈旧的源立即按需刷新。"""
+        prev = self._active_sources
+        nxt = None if active_sources is None else set(active_sources)
+        self._active_sources = nxt
+        if self._disposed or self._suspended or nxt is None:
+            return
+        newly_active = nxt if prev is None else (nxt - prev)
+        for s_id in newly_active:
+            if s_id in _BACKGROUND_IDLE_MIN_INTERVALS:
+                self.refresh_if_stale(s_id)
+
     def shutdown(self) -> None:
-        """停止调度定时器并标记已处置，阻止后续 worker emit。"""
+        """停止调度定时器、回收复用线程池并标记已处置，阻止后续 worker emit。"""
         self._disposed = True
         if hasattr(self, "_scheduler_timer") and self._scheduler_timer.isActive():
             self._scheduler_timer.stop()
+        executor = getattr(self, "_executor", None)
+        if executor is not None:
+            try:
+                executor.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
 
     def _load_cached_states(self, cfg: dict[str, Any]) -> None:
         """启动时用磁盘缓存预置远程源状态，先出图，网络结果回来后再刷新。"""
@@ -156,10 +210,10 @@ class SourceService(QObject):
         self._on_tick()
 
     def _on_tick(self) -> None:
-        if self._disposed:
+        if self._disposed or self._suspended:
             return
         now = time.time()
-        due_ids = compute_due_sources(self._schedules, now)
+        due_ids = compute_due_sources(self._schedules, now, active_sources=self._active_sources)
         for s_id in due_ids:
             self.refresh(s_id)
 
@@ -223,15 +277,19 @@ class SourceService(QObject):
             sched["last_run_ts"] = time.time()
 
             # 仅首次启动预热纯内存系统源时同步执行（保证首帧即有数据）；
-            # 后续周期轮询及带子进程的本地源（如 git status）一律走后台线程，避免阻塞任务栏 60fps 跑马灯。
+            # 后续周期轮询及带子进程的本地源（如 git status）一律提交给持久化线程池，避免阻塞主线程与反复启停 OS 线程。
             if reg.info.kind == "local" and s_id == "system" and prev_last_run <= 0.0:
                 self._run_source_sync(reg)
             else:
-                threading.Thread(
-                    target=self._run_source_async,
-                    args=(reg,),
-                    daemon=True,
-                ).start()
+                if self._disposed:
+                    with self._lock:
+                        self._busy_sources.discard(s_id)
+                    continue
+                try:
+                    self._executor.submit(self._run_source_async, reg)
+                except RuntimeError:
+                    with self._lock:
+                        self._busy_sources.discard(s_id)
 
     def _run_source_sync(self, reg: sources.SourceRegistration) -> None:
         s_id = reg.info.id

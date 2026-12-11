@@ -25,6 +25,7 @@ TOPMOST_FLOATING_MS = 300
 
 EDGE_MARGIN = 2
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 import threading
 
@@ -73,6 +74,7 @@ class TaskbarWindow(QWidget):
         self._hidden_by_fullscreen = False
         self._shrunk = False
         self._uia_icon_right = None
+        self._last_saved_uia_right = None
         self._uia_tick = 0
         self._uia_busy = False
         self._last_uia_time = 0.0
@@ -92,6 +94,8 @@ class TaskbarWindow(QWidget):
         self._move_fail_count = 0
         self._capsule_expanded = False
         self._expand_anim = None
+        # 复用 2 线程轻量池执行 UIA 探测与背景采色，消除每 15s/60s 新建销毁 OS 线程
+        self._bg_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="anybar-win")
         self._bg_color_sampled.connect(self._on_bg_color_sampled)
         if self._bar.is_capsule_mode():
             self._bar._capsule_collapsed = True
@@ -118,6 +122,7 @@ class TaskbarWindow(QWidget):
         cached = config_mod.load_uia_cache()
         if cached:
             self._uia_icon_right = cached
+            self._last_saved_uia_right = cached
         if self._uia_icon_right is None:
             self._prime_uia_blocking()
         self.apply_bg()
@@ -143,6 +148,7 @@ class TaskbarWindow(QWidget):
         self._bar.request_refresh.connect(self._on_user_request_refresh)
         self._bar.theme_mode_changed.connect(self._on_theme_mode_changed)
         self._bar.ai_link_opened.connect(self._on_ai_link_opened)
+        self._bar.view_changed.connect(self._on_bar_view_changed)
         self._panel.todo_toggled.connect(self._recv_panel_toggle)
         self._panel.todo_added.connect(self._recv_panel_add_todo)
         self._panel.todos_cleared.connect(self._recv_panel_clear_done)
@@ -156,9 +162,58 @@ class TaskbarWindow(QWidget):
         self._last_event_reposition = 0.0
         win32_utils.install_winevent_hook(self._on_winevent)
         self._winevent_tb_pid = win32_utils.get_taskbar_process_id()
+        self._sync_source_activity()
+
+    def _submit_bg(self, fn) -> bool:
+        """将低频后台任务（UIA 扫描 / 任务栏采色）提交到复用线程池，避免频繁创建 OS 线程。"""
+        if self._disposed:
+            return False
+        executor = getattr(self, "_bg_executor", None)
+        if executor is None:
+            threading.Thread(target=fn, daemon=True).start()
+            return True
+        try:
+            executor.submit(fn)
+            return True
+        except RuntimeError:
+            return False
+
+    def _compute_active_sources(self) -> set[str]:
+        """计算当前正在常驻条、胶囊槽位或可见悬浮窗中展示的高频源集合。"""
+        active: set[str] = set()
+        style = self._cfg.get("style") or {}
+        cur_view = self._bar.current_view()
+        cfg_view = str(style.get("barView") or "")
+        views = {cur_view, cfg_view}
+
+        if "system" in views:
+            active.add("system")
+        if "battery" in views:
+            active.add("battery")
+
+        if self._bar.is_capsule_mode():
+            slots = {str(style.get("capsuleLeft") or ""), str(style.get("capsuleRight") or "")}
+            if slots & {"cpu", "mem", "disk", "net", "system"}:
+                active.add("system")
+            if "battery" in slots:
+                active.add("battery")
+
+        if self._panel.isVisible():
+            for sid in ("system", "battery"):
+                if self._panel._registry.is_source_card_shown(sid, self._cfg):
+                    active.add(sid)
+        return active
+
+    def _sync_source_activity(self) -> None:
+        svc = getattr(self, "_source_service", None)
+        if svc is not None and not self._disposed:
+            svc.set_active_hint(self._compute_active_sources())
+
+    def _on_bar_view_changed(self, _view: str) -> None:
+        self._sync_source_activity()
 
     def _schedule_bg_color_sample(self, sample_rect: tuple[int, int, int, int]) -> None:
-        """在后台守护线程异步采样任务栏背景色，避免 DWM 屏幕回读阻塞 60fps 跑马灯主线程。"""
+        """在后台复用线程池异步采样任务栏背景色，避免 DWM 屏幕回读阻塞 60fps 跑马灯主线程。"""
         if self._color_sample_busy or self._disposed:
             return
         self._color_sample_busy = True
@@ -175,7 +230,8 @@ class TaskbarWindow(QWidget):
             finally:
                 self._color_sample_busy = False
 
-        threading.Thread(target=_worker, daemon=True).start()
+        if not self._submit_bg(_worker):
+            self._color_sample_busy = False
 
     def _on_bg_color_sampled(self, rgb) -> None:
         if not self._disposed and rgb:
@@ -326,11 +382,16 @@ class TaskbarWindow(QWidget):
                 self._hidden_by_fullscreen = True
                 self.hide()
                 self._bar.suspend_animations()
+                if getattr(self, "_source_service", None) is not None:
+                    self._source_service.set_suspended(True)
             return
         self._last_hide_sig = None
         if self._hidden_by_fullscreen:
             self._hidden_by_fullscreen = False
             self._bar.resume_animations()
+            if getattr(self, "_source_service", None) is not None:
+                self._source_service.set_suspended(False)
+            self._sync_source_activity()
 
         edge = win32_utils.get_taskbar_edge(tb, mon)
         if edge in ("left", "right"):
@@ -397,21 +458,27 @@ class TaskbarWindow(QWidget):
                         if attempt == 0:
                             time.sleep(0.2)
                     if best is not None and not self._disposed:
-                        config_mod.save_uia_cache(best)
+                        adopted = False
                         if self._uia_icon_right is None:
                             self._uia_icon_right = best
+                            adopted = True
                         elif abs(best - self._uia_icon_right) >= UIA_UPDATE_THRESHOLD:
                             pend = getattr(self, "_uia_pending", None)
                             if pend is not None and abs(best - pend) < UIA_UPDATE_THRESHOLD:
                                 self._uia_icon_right = best
                                 self._uia_pending = None
+                                adopted = True
                             else:
                                 self._uia_pending = best
                         else:
                             self._uia_pending = None
+                        if adopted and best != getattr(self, "_last_saved_uia_right", None):
+                            config_mod.save_uia_cache(best)
+                            self._last_saved_uia_right = best
                 finally:
                     self._uia_busy = False
-            threading.Thread(target=_uia_worker, daemon=True).start()
+            if not self._submit_bg(_uia_worker):
+                self._uia_busy = False
 
         if self._uia_icon_right and self._uia_icon_right < tray_left_phys:
             left_limit_phys = self._uia_icon_right + int(6 * dpr)
@@ -667,7 +734,9 @@ class TaskbarWindow(QWidget):
                     result.append(v)
                     self._uia_icon_right = v
                     self._last_uia_time = time.monotonic()
-                    config_mod.save_uia_cache(v)
+                    if v != getattr(self, "_last_saved_uia_right", None):
+                        config_mod.save_uia_cache(v)
+                        self._last_saved_uia_right = v
             finally:
                 self._uia_busy = False
 
@@ -757,6 +826,7 @@ class TaskbarWindow(QWidget):
         was_visible = self._panel.isVisible()
         self._bar.set_panel_visible(True)
         self._panel.popup(self._cfg, self._anchor_rect())
+        self._sync_source_activity()
         if not was_visible and self._panel._registry.is_source_card_shown("dev", self._cfg):
             self._on_panel_dev_refresh(force=False)
 
@@ -777,6 +847,7 @@ class TaskbarWindow(QWidget):
     def _on_panel_hidden(self):
         self._bar.set_panel_visible(False)
         self._color_sample_ts = 0.0
+        self._sync_source_activity()
         if self._bar.is_capsule_mode() and getattr(self, "_capsule_expanded", False):
             g_pos = QCursor.pos()
             r = self._anchor_rect()
@@ -904,6 +975,12 @@ class TaskbarWindow(QWidget):
         source_service = getattr(self, "_source_service", None)
         if source_service is not None:
             source_service.shutdown()
+        bg_exec = getattr(self, "_bg_executor", None)
+        if bg_exec is not None:
+            try:
+                bg_exec.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
         win32_utils.uninstall_winevent_hook()
         for timer in (getattr(self, "_reposition_timer", None),
                       getattr(self, "_topmost_timer", None),
@@ -959,6 +1036,7 @@ class TaskbarWindow(QWidget):
         self._color_sample_ts = 0.0
         self._bar.set_config(self._cfg)
         self._source_service.configure(self._cfg)
+        self._sync_source_activity()
         self.apply_panel_font()
         self.apply_bg()
         self.reposition()

@@ -145,6 +145,23 @@ class MIB_IF_TABLE2(ctypes.Structure):
     ]
 
 
+class MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+_MIB_IF_TABLE2_ROWS_OFFSET = MIB_IF_TABLE2.Table.offset
+
+
 # ==================== 状态缓存与初始化 ====================
 _LAST_CPU_TIMES: tuple[int, int, int] | None = None
 _LAST_NET_SAMPLE: tuple[float, int, int] | None = None
@@ -181,28 +198,25 @@ def _format_speed(bps: float) -> str:
 
 
 def _sample_network_octets_native() -> tuple[int, int]:
-    """通过 Windows 原生 GetIfTable2 采集当前活跃网卡的 In/Out 累计字节数。"""
+    """通过 Windows 原生 GetIfTable2 采集当前活跃网卡的 In/Out 累计字节数（零动态类分配）。"""
     pTable = ctypes.c_void_p()
     ret = _iphlpapi.GetIfTable2(ctypes.byref(pTable))
-    if ret != 0 or not pTable:
+    if ret != 0 or not pTable.value:
         return 0, 0
     try:
         pStruct = ctypes.cast(pTable, ctypes.POINTER(MIB_IF_TABLE2))
-        n = pStruct.contents.NumEntries
+        n = int(pStruct.contents.NumEntries)
         if n <= 0:
             return 0, 0
 
-        class FULL_TABLE(ctypes.Structure):
-            _fields_ = [
-                ("NumEntries", wintypes.DWORD),
-                ("Table", MIB_IF_ROW2 * n),
-            ]
-
-        full_table = ctypes.cast(pTable, ctypes.POINTER(FULL_TABLE)).contents
+        rows_ptr = ctypes.cast(
+            ctypes.c_void_p(pTable.value + _MIB_IF_TABLE2_ROWS_OFFSET),
+            ctypes.POINTER(MIB_IF_ROW2),
+        )
         total_in = 0
         total_out = 0
         for i in range(n):
-            row = full_table.Table[i]
+            row = rows_ptr[i]
             if row.Type != 24 and row.OperStatus == 1:
                 total_in += int(row.InOctets)
                 total_out += int(row.OutOctets)
@@ -241,19 +255,6 @@ def _get_system_metrics_native() -> tuple[float, float, float, float, float, flo
     (cpu_pct, mem_pct, mem_used_gb, mem_total_gb, disk_pct, disk_free_gb, disk_used_gb, disk_total_gb)
     """
     global _LAST_CPU_TIMES
-
-    class MEMORYSTATUSEX(ctypes.Structure):
-        _fields_ = [
-            ("dwLength", ctypes.c_ulong),
-            ("dwMemoryLoad", ctypes.c_ulong),
-            ("ullTotalPhys", ctypes.c_ulonglong),
-            ("ullAvailPhys", ctypes.c_ulonglong),
-            ("ullTotalPageFile", ctypes.c_ulonglong),
-            ("ullAvailPageFile", ctypes.c_ulonglong),
-            ("ullTotalVirtual", ctypes.c_ulonglong),
-            ("ullAvailVirtual", ctypes.c_ulonglong),
-            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-        ]
 
     stat = MEMORYSTATUSEX()
     stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)

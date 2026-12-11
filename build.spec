@@ -44,6 +44,29 @@ a = Analysis(
         "test",
         "sqlite3",
         "lib2to3",
+        # 非运行期重量级三方库（防止开发/CI 环境中的可选导入静态卷入 Pillow/NumPy）
+        "PIL",
+        "Pillow",
+        "numpy",
+        "scipy",
+        "yaml",
+        "PyYAML",
+        "matplotlib",
+        "pandas",
+        "pytest",
+        "_pytest",
+        "IPython",
+        # 防止系统已装 pywin32 被 logging/标准库 hook 顺带卷入（项目全程纯 ctypes）
+        "win32api",
+        "win32con",
+        "win32evtlog",
+        "win32evtlogutil",
+        "win32gui",
+        "win32process",
+        "win32security",
+        "winerror",
+        "pywintypes",
+        "pythoncom",
         # PySide6 未使用子模块排除（大幅精简体积）
         "PySide6.QtNetwork",
         "PySide6.QtQml",
@@ -80,6 +103,80 @@ a = Analysis(
     cipher=None,
     noarchive=False,
 )
+
+# ── 后置精准裁剪：移除被 PySide6 插件反拉回来的未用 Qt6 DLL、软件 OpenGL 与多国翻译 ──
+_UNUSED_QT_DLL_PREFIXES = (
+    "qt6quick",
+    "qt6qml",
+    "qt6pdf",
+    "qt6network",
+    "qt6opengl",
+    "qt6sql",
+    "qt6virtualkeyboard",
+    "qt6shadertools",
+    "qt6multimedia",
+    "qt6webengine",
+    "qt6webview",
+    "qt6charts",
+    "qt6bluetooth",
+    "qt6dbus",
+    "qt6printsupport",
+    "qt6designer",
+    "qt6test",
+    "qt6xml",
+    "qt63d",
+    "qt6remoteobjects",
+    "qt6scxml",
+    "qt6sensors",
+    "qt6serialport",
+    "qt6positioning",
+    "qt6nfc",
+    "qt6spatialaudio",
+    "qt6statemachine",
+    "qt6datavisualization",
+)
+_KEEP_QT_PLATFORMS = {"qwindows.dll"}
+_KEEP_QT_IMAGEFORMATS = {"qico.dll", "qjpeg.dll", "qwebp.dll", "qsvg.dll", "qgif.dll"}
+_DROP_QT_PLUGIN_DIRS = (
+    "/plugins/platforminputcontexts/",
+    "/plugins/generic/",
+    "/plugins/tls/",
+    "/plugins/networkinformation/",
+    "/plugins/sqldrivers/",
+)
+
+
+def _should_keep_binary(entry) -> bool:
+    norm = str(entry[0]).replace("\\", "/").lower()
+    base = norm.rsplit("/", 1)[-1]
+    if base == "opengl32sw.dll":
+        return False
+    if norm.startswith(("numpy/", "numpy.libs/", "pil/", "win32/", "pywin32_system32/")) or "/numpy/" in norm or "/pil/" in norm:
+        return False
+    if any(base.startswith(p) for p in _UNUSED_QT_DLL_PREFIXES):
+        return False
+    if any(d in norm for d in _DROP_QT_PLUGIN_DIRS):
+        return False
+    if "/plugins/platforms/" in norm and base not in _KEEP_QT_PLATFORMS:
+        return False
+    if "/plugins/imageformats/" in norm and base not in _KEEP_QT_IMAGEFORMATS:
+        return False
+    return True
+
+
+def _should_keep_data(entry) -> bool:
+    norm = str(entry[0]).replace("\\", "/").lower()
+    # 仅保留手动收集到 translations/qtbase_zh_CN.qm 的简体中文包，过滤 PySide6 自动带入的百份外语翻译
+    if norm.startswith("pyside6/translations/"):
+        return False
+    if norm.startswith(("numpy", "pil", "pillow")):
+        return False
+    return True
+
+
+a.binaries = [e for e in a.binaries if _should_keep_binary(e)]
+a.datas = [e for e in a.datas if _should_keep_data(e)]
+
 pyz = PYZ(a.pure, a.zipped_data, cipher=None)
 exe = EXE(
     pyz,

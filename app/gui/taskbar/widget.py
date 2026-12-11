@@ -94,6 +94,7 @@ class BarWidget(QWidget):
     content_width_changed = Signal(int)
     theme_mode_changed = Signal(str)
     ai_link_opened = Signal(str)
+    view_changed = Signal(str)
 
     def __init__(self, cfg: dict, parent=None, view_registry: BarViewRegistry | None = None):
         super().__init__(parent)
@@ -331,10 +332,33 @@ class BarWidget(QWidget):
         self.refresh_content()
         self._sync_auto_rotate_timer(reset=False)
 
+    def _is_source_displayed_on_bar(self, source_id: str) -> bool:
+        """判断指定数据源当前是否正展示在常驻条（含胶囊槽位），用于抑制无关后台刷新导致的无效重绘与唤醒。"""
+        if self.is_capsule_mode():
+            style = self._cfg.get("style") or {}
+            slots = {str(style.get("capsuleLeft") or ""), str(style.get("capsuleRight") or "")}
+            if source_id == "system":
+                return bool(slots & {"cpu", "mem", "disk", "net", "system"})
+            return source_id in slots
+        cur = self.current_view()
+        if source_id == "system":
+            return cur == VIEW_SYSTEM
+        if source_id == "battery":
+            return cur == VIEW_BATTERY
+        if source_id == "weather":
+            return cur == VIEW_WEATHER
+        if source_id == "quota":
+            return cur == VIEW_QUOTA
+        return False
+
     def set_source_tiles(self, source_id: str, tile_list: list[dict]) -> None:
-        self._invalidate_view_cache()
+        had_items = bool(self._source_tiles.get(source_id))
         items = list(tile_list or [])
+        has_items = bool(items)
         self._source_tiles[source_id] = items
+        availability_changed = had_items != has_items
+        if availability_changed:
+            self._invalidate_view_cache()
         if source_id == "system":
             active_sys = {
                 f"sys:{q.get('id') or q.get('name') or idx}"
@@ -347,9 +371,10 @@ class BarWidget(QWidget):
                 for idx, q in enumerate(items[:4])
             }
             self._prune_ring_state("battery:", active_bat)
-        if self.is_tiles_view() or self.is_battery_view() or self.is_weather_view() or self.is_capsule_mode():
+        if availability_changed or self._is_source_displayed_on_bar(source_id):
             self.refresh_content()
-        self._sync_auto_rotate_timer(reset=False)
+        if availability_changed:
+            self._sync_auto_rotate_timer(reset=False)
 
     def set_taskbar_color(self, rgb) -> None:
         if rgb and rgb != self._tb_color:
@@ -357,12 +382,18 @@ class BarWidget(QWidget):
             self.update()
 
     def _wake_tick(self) -> None:
-        """有动画需求时立刻切回 60 FPS 精确帧定时器。"""
+        """有动画需求时立刻切回 60 FPS 精确帧定时器并唤醒停表状态。"""
         timer = getattr(self, "_tick_timer", None)
         if timer is None or self._animations_suspended:
             return
+        woke = False
         if timer.interval() != TICK_MS:
             timer.setInterval(TICK_MS)
+            woke = True
+        if not timer.isActive():
+            timer.start()
+            woke = True
+        if woke:
             self._last_ts = time.monotonic()
 
     def _set_tick_interval(self, interval_ms: int) -> None:
@@ -795,6 +826,7 @@ class BarWidget(QWidget):
         self._emit_width_if_changed(force=True)
         self.refresh_content()
         self._sync_auto_rotate_timer(reset=True)
+        self.view_changed.emit(next_view)
 
     @staticmethod
     def _tile_display_value(q: dict, is_sys: bool) -> str:
@@ -811,7 +843,10 @@ class BarWidget(QWidget):
             if len(self._ring_targets) > 64 or len(self._ring_display) > 64:
                 self._prune_ring_state(max_total=64)
             return tgt
-        return self._ring_display[key]
+        cur = self._ring_display[key]
+        if abs(tgt - cur) > 0.004:
+            self._wake_tick()
+        return cur
 
     def _sizing_row1(self) -> str:
         if self._focus_until and time.monotonic() < self._focus_until:
@@ -940,7 +975,15 @@ class BarWidget(QWidget):
                     self._ring_display[k] = tgt
                     animating = True
 
-        if not (self._paused or self.is_tiles_view() or self.is_battery_view() or self.is_weather_view() or self.is_ai_view()):
+        marquee_eligible = not (
+            self._paused
+            or self.is_tiles_view()
+            or self.is_battery_view()
+            or self.is_weather_view()
+            or self.is_ai_view()
+        )
+        waiting_marquee_rest = False
+        if marquee_eligible:
             cur_w = self._main_content_width()
             h = float(self._effective_bar_height())
             if (cur_w, h) != getattr(self, "_cached_avail_sig", None):
@@ -965,6 +1008,8 @@ class BarWidget(QWidget):
                         self._offset = 0.0
                         self._rest_until = now + self._rest_sec
                     animating = True
+                else:
+                    waiting_marquee_rest = True
 
         if animating:
             self._set_tick_interval(TICK_MS)
@@ -972,8 +1017,21 @@ class BarWidget(QWidget):
             self._paint_watchdog(now)
             self._swp_frame(now)
         else:
-            rest_soon = bool(self._rest_until and (self._rest_until - now) <= 0.18)
-            self._set_tick_interval(TICK_MS if rest_soon else IDLE_TICK_MS)
+            waiting_urgent_pulse = (
+                (self._hover or now < self._urgent_pulse_until)
+                and self._has_urgent_quota()
+            )
+            if waiting_marquee_rest:
+                rest_soon = (self._rest_until - now) <= 0.18
+                self._set_tick_interval(TICK_MS if rest_soon else IDLE_TICK_MS)
+            elif waiting_urgent_pulse:
+                self._set_tick_interval(IDLE_TICK_MS)
+            else:
+                # 彻底静止且无待到期动效时直接停表（0 Hz 零唤醒），由 _wake_tick 按需重启
+                self._set_tick_interval(IDLE_TICK_MS)
+                timer = getattr(self, "_tick_timer", None)
+                if timer is not None and timer.isActive():
+                    timer.stop()
 
     def _swp_frame(self, now: float) -> None:
         """强制 DWM 重合成跨进程 SetParent 子窗口（严禁移除，详见设计文档 §4.3）。"""

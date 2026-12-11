@@ -625,3 +625,168 @@ class TestMemoryAndCacheLeakGuards:
             panel.close_now()
             panel.deleteLater()
             _flush_qt_gc(qapp, panel)
+
+    def test_bar_widget_stops_tick_timer_when_idle_and_wakes_on_demand(self, qapp, monkeypatch):
+        """回归守卫：无任何动画与待机倒计时时 _tick_timer 须真正停表（0 Hz），有交互/数据变化时立刻唤醒。"""
+        import time
+        from app.gui.taskbar.widget import BarWidget, IDLE_TICK_MS, TICK_MS
+
+        svc = ai_icons.get_ai_icon_service()
+        monkeypatch.setattr(svc, "ensure_links", lambda *_a, **_kw: None)
+
+        cfg = copy.deepcopy(config_mod.DEFAULT_CONFIG)
+        cfg["style"]["barView"] = "system"
+        cfg["todos"] = [{"time": "10:00", "title": "超长待办文本用于测试跑马灯间歇停留期不能误停定时器" * 2, "done": False}]
+
+        bar = BarWidget(cfg)
+        try:
+            bar._swp_frame = lambda _now: None
+            bar.repaint = lambda: None
+            bar.set_source_tiles("system", [
+                {"id": "system:cpu", "name": "CPU", "ratio": 0.25, "center_text": "25%", "sub_text": "8核", "color": "#0A84FF"},
+            ])
+            # 1. 静态 system 视图且所有过渡动画收敛 -> 应自动停表（0 Hz）
+            bar._hover = False
+            bar._hover_progress = 0.0
+            bar._view_anim_progress = 1.0
+            bar._hover_sheen = 2.0
+            bar._ring_targets.clear()
+            bar._ring_display.clear()
+            bar._last_ts = time.monotonic() - 0.02
+            bar._tick()
+            assert bar._tick_timer.interval() == IDLE_TICK_MS
+            assert bar._tick_timer.isActive() is False
+
+            # 2. 鼠标悬停应立刻唤醒回 60 FPS
+            bar.set_hover(True)
+            assert bar._tick_timer.isActive() is True
+            assert bar._tick_timer.interval() == TICK_MS
+
+            # 3. 收敛回静止停表后，圆环目标变化也必须能自动唤醒
+            bar._hover = False
+            bar._hover_progress = 0.0
+            bar._hover_sheen = 2.0
+            bar._last_ts = time.monotonic() - 0.02
+            bar._tick()
+            assert bar._tick_timer.isActive() is False
+
+            bar._ring_display["sys:cpu"] = 0.25
+            bar._display_ring_ratio("sys:cpu", 0.72)
+            assert bar._tick_timer.isActive() is True
+            assert bar._tick_timer.interval() == TICK_MS
+
+            # 4. 跑马灯处于 _rest_until 间歇停留期时不得停表，需保持 IDLE_TICK_MS 等待唤醒滚动
+            bar._cfg["style"]["barView"] = "schedule"
+            bar._invalidate_view_cache()
+            bar._ring_targets.clear()
+            bar._ring_display.clear()
+            bar._hover_sheen = 2.0
+            bar._view_anim_progress = 1.0
+            bar.resize(220, 44)
+            bar._cached_avail_sig = None
+            bar._rest_until = time.monotonic() + 5.0
+            bar._last_ts = time.monotonic() - 0.02
+            bar._tick()
+            assert bar._tick_timer.isActive() is True
+            assert bar._tick_timer.interval() == IDLE_TICK_MS
+        finally:
+            bar.stop_timers()
+            bar.deleteLater()
+            _flush_qt_gc(qapp, bar)
+
+    def test_uia_cache_only_writes_when_adopted_value_changes(self, qapp, monkeypatch):
+        """回归守卫：UIA 兜底探测命中相同边界值或未确认单次抖动时不得重复写盘 uia_cache.json。"""
+        env = _FakeWin32Env()
+        win = _make_fake_taskbar_window(qapp, monkeypatch, env)
+        saved_vals: list[int] = []
+        monkeypatch.setattr(config_mod, "save_uia_cache", lambda v: saved_vals.append(int(v)))
+
+        # 用同步提交替代复用后台池，保证断言确定性
+        monkeypatch.setattr(win, "_submit_bg", lambda fn: (fn(), True)[1])
+        probe_val = [1500]
+        monkeypatch.setattr(win32_utils, "find_icon_right_edge_uia", lambda *_a: probe_val[0])
+
+        try:
+            # 1. 返回与已缓存值完全相同的 1500 -> 不应写盘
+            win._last_uia_time = 0.0
+            win.reposition()
+            assert saved_vals == []
+
+            # 2. 小于阈值（1500 -> 1508）的小幅波动 -> 不采纳也不写盘
+            probe_val[0] = 1508
+            win._last_uia_time = 0.0
+            win.reposition()
+            assert saved_vals == []
+            assert win._uia_icon_right == 1500
+
+            # 3. 首次大幅变化（1500 -> 1620）仅进入 pending 防抖 -> 不提前污染磁盘缓存
+            probe_val[0] = 1620
+            win._last_uia_time = 0.0
+            win.reposition()
+            assert saved_vals == []
+            assert win._uia_icon_right == 1500
+
+            # 4. 第二次确认（1620）正式采纳 -> 仅落盘 1 次
+            win._last_uia_time = 0.0
+            win.reposition()
+            assert saved_vals == [1620]
+            assert win._uia_icon_right == 1620
+
+            # 5. 再次空闲兜底读到同样 1620 -> 去重不重复写盘
+            win._last_uia_time = 0.0
+            win.reposition()
+            assert saved_vals == [1620]
+        finally:
+            win.shutdown()
+            win.deleteLater()
+            _flush_qt_gc(qapp, win)
+
+    def test_bar_widget_ignores_unrelated_background_source_refresh(self, qapp, monkeypatch):
+        """回归守卫：处于日程视图时，后台 system 源后续推送不得触发无效 refresh_content 或唤醒停表定时器。"""
+        import time
+        from app.gui.taskbar.widget import BarWidget
+
+        svc = ai_icons.get_ai_icon_service()
+        monkeypatch.setattr(svc, "ensure_links", lambda *_a, **_kw: None)
+
+        cfg = copy.deepcopy(config_mod.DEFAULT_CONFIG)
+        cfg["style"]["barView"] = "schedule"
+        cfg["todos"] = [{"time": "10:00", "title": "短待办", "done": False}]
+
+        bar = BarWidget(cfg)
+        try:
+            bar._swp_frame = lambda _now: None
+            bar.repaint = lambda: None
+            # 首次注入 system 数据建立初始可用性
+            sample_tiles = [
+                {"id": "system:cpu", "name": "CPU", "ratio": 0.2, "center_text": "20%", "sub_text": "8核", "color": "#0A84FF"},
+            ]
+            bar.set_source_tiles("system", sample_tiles)
+
+            # 收敛至静止停表状态
+            bar.resize(360, 44)
+            bar._hover = False
+            bar._hover_progress = 0.0
+            bar._view_anim_progress = 1.0
+            bar._hover_sheen = 2.0
+            bar._ring_targets.clear()
+            bar._ring_display.clear()
+            bar._rest_until = 0.0
+            bar._last_ts = time.monotonic() - 0.02
+            bar._tick()
+            assert bar._tick_timer.isActive() is False
+
+            refresh_calls = [0]
+            orig_refresh = bar.refresh_content
+            monkeypatch.setattr(bar, "refresh_content", lambda: (refresh_calls.__setitem__(0, refresh_calls[0] + 1), orig_refresh()))
+
+            # 后续推送 system 数据（当前在 schedule 视图）-> 不刷新、不唤醒定时器
+            bar.set_source_tiles("system", [
+                {"id": "system:cpu", "name": "CPU", "ratio": 0.35, "center_text": "35%", "sub_text": "8核", "color": "#0A84FF"},
+            ])
+            assert refresh_calls[0] == 0
+            assert bar._tick_timer.isActive() is False
+        finally:
+            bar.stop_timers()
+            bar.deleteLater()
+            _flush_qt_gc(qapp, bar)

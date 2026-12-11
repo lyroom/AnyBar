@@ -135,7 +135,7 @@ def _http_get(url: str, timeout: float = 4.0, max_bytes: int = 512_000) -> tuple
         url,
         headers={
             "User-Agent": _USER_AGENT,
-            "Accept": "image/avif,image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8",
+            "Accept": "image/png,image/svg+xml,image/webp,image/x-icon,image/*,*/*;q=0.8",
         },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
